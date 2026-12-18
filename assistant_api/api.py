@@ -20,7 +20,9 @@ from openai import APITimeoutError, APIConnectionError, APIStatusError
 import asyncio
 from observability import install, stage
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from admin.router import router as admin_router, Admin
+from admin.coordinator import Busy
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from fastapi import FastAPI, HTTPException, Request
@@ -113,18 +115,26 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("RAG_GENERATION_ACCESS_KEY must be configured")
 
     # Тяжёлая инициализация ( ChromaDB, кеш, индексация ) — один раз
+    app.state.admin = Admin() if os.getenv("RAG_ADMIN_ENABLED") == "1" else None
     app.state.pipeline = None
     app.state.index_state = "initializing"
+    stopping = asyncio.Event()
     async def initialize():
-        while True:
+        while not stopping.is_set():
             try:
-                app.state.pipeline = await asyncio.to_thread(RAGPipeline)
+                pipeline = await asyncio.to_thread(RAGPipeline)
+                if app.state.admin is not None:
+                    app.state.admin.recover()
+                app.state.pipeline = pipeline
                 app.state.index_state = "ready"
                 return
             except Exception as exc:
                 app.state.index_state = "unavailable"
                 print("Index initialization failed:", type(exc).__name__)
-                await asyncio.sleep(30)
+                try:
+                    await asyncio.wait_for(stopping.wait(), timeout=30)
+                except TimeoutError:
+                    pass
     app.state.rate_limiter = RateLimiter() if RATE_LIMIT_ENABLED else None
 
     # Логгер создаётся один раз; ошибка не останавливает API
@@ -135,12 +145,18 @@ async def lifespan(app: FastAPI):
         app.state.logger = None
 
     print("✅ HTTP API готово к работе")
+    if app.state.admin is not None:
+        app.state.admin.lock.acquire()
     task = asyncio.create_task(initialize())
     try:
         yield
     finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        # A cancelled to_thread does not stop the underlying writer.
+        stopping.set()
+        await task
+        if app.state.admin is not None:
+            await asyncio.to_thread(app.state.admin.executor.shutdown, wait=True)
+            app.state.admin.lock.close()
 
 
 app = FastAPI(
@@ -149,6 +165,7 @@ app = FastAPI(
 )
 
 
+app.include_router(admin_router)
 install(app, accept_budget=True)
 
 @app.exception_handler(RequestValidationError)
@@ -226,8 +243,10 @@ def query(request: QueryRequest, http_request: Request):
     # Замер только выполнения pipeline.query()
     started_at = time.perf_counter()
     try:
-        with stage("query"):
+        with (pipeline.admin_gate.read(request.mode) if hasattr(pipeline, "admin_gate") else nullcontext()), stage("query"):
             result = pipeline.query(request.query, mode=request.mode, **({"sources": request.sources} if request.sources is not None else {}), **({"exact_sources": True} if request.exact_sources else {}))
+    except Busy:
+        raise HTTPException(503, "Synchronization in progress") from None
     except (APITimeoutError, TimeoutError):
         raise HTTPException(status_code=504, detail="Превышено время ожидания LLM") from None
     except APIConnectionError:
@@ -349,8 +368,11 @@ def retrieve_endpoint(request: RetrieveRequest, http_request: Request):
         raise HTTPException(429, 'Rate limit exceeded')
     started = time.perf_counter()
     try:
-        result = retrieve_chunks(pipeline, request.query, request.mode,
-                                 request.sources, request.max_context_chars)
+        with (pipeline.admin_gate.read(request.mode) if hasattr(pipeline, "admin_gate") else nullcontext()):
+            result = retrieve_chunks(pipeline, request.query, request.mode,
+                                     request.sources, request.max_context_chars)
+    except Busy:
+        raise HTTPException(503, "Synchronization in progress") from None
     except (APITimeoutError, TimeoutError):
         raise HTTPException(504, 'Provider timeout') from None
     except APIConnectionError:

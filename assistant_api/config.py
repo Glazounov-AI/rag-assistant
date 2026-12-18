@@ -92,8 +92,14 @@ SYSTEM_PROMPT = (
 from profiles import load_profiles
 KNOWLEDGE_BASES["support"]["system_prompt"] = SYSTEM_PROMPT
 KNOWLEDGE_BASES["portfolio"]["system_prompt"] = PORTFOLIO_SYSTEM_PROMPT
-if os.getenv("RAG_PROFILES_DIR"):
-    KNOWLEDGE_BASES.update(load_profiles(os.environ["RAG_PROFILES_DIR"], KNOWLEDGE_BASES))
+PROFILE_DIR = os.getenv("RAG_PROFILES_DIR", "")
+if os.getenv('RAG_ADMIN_ENABLED') == '1':
+    from admin.storage import persistent_profiles
+    from paths import DB_DIR
+    ADMIN_ROOT = os.getenv('RAG_ADMIN_ROOT', str(DB_DIR.parent / 'rag'))
+    PROFILE_DIR = persistent_profiles(PROFILE_DIR, ADMIN_ROOT, 'retrieval')
+if PROFILE_DIR:
+    KNOWLEDGE_BASES.update(load_profiles(PROFILE_DIR, KNOWLEDGE_BASES))
 
 KNOWLEDGE_BASES["portfolio"]["catalog"] = {"noun": "проектов", "plural": "проекты", "object_type": "project", "strategies": ["semantic", "list", "count", "filter"], "filter_fields": ["category", "technologies"], "page_size": 20}
 
@@ -106,9 +112,16 @@ KNOWLEDGE_BASES["portfolio"]["catalog"]["query_aliases"] = {
 
 # Independent structured generation (opt-in).
 GENERATION_PROFILES_DIR = os.getenv("RAG_GENERATION_PROFILES_DIR", "")
+if os.getenv('RAG_ADMIN_ENABLED') == '1':
+    GENERATION_PROFILES_DIR = persistent_profiles(GENERATION_PROFILES_DIR, ADMIN_ROOT, 'generation')
 GENERATION_ACCESS_KEY = os.getenv("RAG_GENERATION_ACCESS_KEY", "")
 
 # Installed integration packages (optional).
 from integration_packages import retrieval
 RAG_PACKAGES_DIR = os.getenv("RAG_PACKAGES_DIR", "")
+ADMIN_MODES = frozenset(KNOWLEDGE_BASES)
+if os.getenv('RAG_ADMIN_ENABLED') == '1':
+    from admin.storage import configure
+    from paths import DB_DIR
+    configure(KNOWLEDGE_BASES, os.getenv('RAG_ADMIN_ROOT', str(DB_DIR.parent / 'rag')))
 KNOWLEDGE_BASES = retrieval(RAG_PACKAGES_DIR, KNOWLEDGE_BASES)

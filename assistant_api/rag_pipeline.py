@@ -75,19 +75,42 @@ class RAGPipeline:
                 collection_name=settings["collection"]
             )
 
-        for mode, settings in self.knowledge_bases.items():
-            kb_dir = settings["data_dir"]
-            print(f"Синхронизация KB {mode}: {kb_dir}")
-            updated = self.vector_stores[mode].sync_data_directory(kb_dir)
-            print(f"KB {mode}: обновлено документов — {updated}")
-
-        self.object_registry = None
-        for mode, settings in self.knowledge_bases.items():
-            validate_catalog(settings)
-            if settings.get("catalog"):
-                if self.object_registry is None:
+        from admin.coordinator import Coordinator
+        from admin.sync import synchronize
+        self.admin_gate = Coordinator()
+        self.admin_modes = config.ADMIN_MODES
+        if os.getenv('RAG_ADMIN_ENABLED') == '1':
+            self.object_registry = None
+            for mode, settings in self.knowledge_bases.items():
+                validate_catalog(settings)
+                if settings.get("catalog") and self.object_registry is None:
                     self.object_registry = ObjectRegistry(DB_DIR / "objects" / "registry.db")
-                self.object_registry.sync(mode, settings["data_dir"], settings["catalog"])
+            from admin.state import State
+            from admin.recovery import pending_snapshots
+            state = State(DB_DIR / 'admin' / 'admin.db')
+            pending = pending_snapshots(state, config.ADMIN_ROOT, self.admin_modes)
+            for mode, settings in self.knowledge_bases.items():
+                if mode in pending:
+                    job, snapshot = pending[mode]
+                    synchronize(self.vector_stores[mode], self.object_registry, mode, settings, snapshot)
+                synchronize(self.vector_stores[mode], self.object_registry, mode, settings)
+                if mode in pending:
+                    state.update(job, 'interrupted', 'startup_reconciled')
+
+        else:
+            for mode, settings in self.knowledge_bases.items():
+                kb_dir = settings["data_dir"]
+                print(f"Синхронизация KB {mode}: {kb_dir}")
+                updated = self.vector_stores[mode].sync_data_directory(kb_dir)
+                print(f"KB {mode}: обновлено документов — {updated}")
+
+            self.object_registry = None
+            for mode, settings in self.knowledge_bases.items():
+                validate_catalog(settings)
+                if settings.get("catalog"):
+                    if self.object_registry is None:
+                        self.object_registry = ObjectRegistry(DB_DIR / "objects" / "registry.db")
+                    self.object_registry.sync(mode, settings["data_dir"], settings["catalog"])
 
         print("Инициализация кеша...")
         self.cache = RAGCache(db_path=cache_db_path or config.CACHE_DB_PATH)
