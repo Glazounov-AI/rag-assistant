@@ -2,7 +2,7 @@
 import os, re, hashlib, tempfile
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from admin.router import service, authorized, pipeline_for
 
@@ -12,7 +12,11 @@ HEADERS = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Conten
 @router.get('/admin/', include_in_schema=False)
 def page(request: Request):
     service(request)
-    return FileResponse(WEB/'index.html', headers=HEADERS)
+    html = (WEB/'index.html').read_text(encoding='utf-8')
+    for name in ('app.js', 'style.css'):
+        version = hashlib.sha256((WEB/name).read_bytes()).hexdigest()[:16]
+        html = html.replace('/admin/assets/'+name, '/admin/assets/'+name+'?v='+version)
+    return HTMLResponse(html, headers=HEADERS)
 @router.get('/admin/assets/{name}', include_in_schema=False)
 def asset(name: str, request: Request):
     service(request)
