@@ -1,0 +1,3 @@
+$ErrorActionPreference='Stop'; $PSNativeCommandUseErrorActionPreference=$true
+if(-not $env:OPENAI_API_KEY){throw 'Set OPENAI_API_KEY in this session first'}
+docker run --rm --cap-drop ALL --security-opt no-new-privileges -e OPENAI_API_KEY --entrypoint python f10-final-rag-assistant:test -c 'from openai import OpenAI; c=OpenAI(timeout=30,max_retries=0); e=c.embeddings.create(model="text-embedding-3-small",input="F10 test"); assert e.data[0].embedding; r=c.chat.completions.create(model="gpt-4o-mini",messages=[{"role":"user","content":"Reply OK"}],max_tokens=10); assert r.choices[0].message.content; print("F10-FINAL OPENAI CONNECTIVITY PASS")'

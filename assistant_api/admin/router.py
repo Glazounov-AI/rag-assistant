@@ -90,6 +90,7 @@ def login(body: Login, request: Request, response: Response):
         raise HTTPException(code,'Login rejected')
     token, csrf = pair
     response.set_cookie(COOKIE,token,httponly=True,secure=os.getenv('RAG_ADMIN_INSECURE_LOCAL')!='1',samesite='strict',max_age=28800,path='/admin/api')
+    response.headers['Cache-Control'] = 'no-store'
     return {'csrf':csrf}
 
 @router.get('/auth/session')
@@ -102,7 +103,8 @@ def logout(request: Request,response: Response):
     admin = authorized(request,True)
     with admin.state.db() as db:
         db.execute('DELETE FROM sessions WHERE token=?',(digest(request.cookies[COOKIE]),))
-    response.delete_cookie(COOKIE,path='/admin/api')
+    response.delete_cookie(COOKIE,path='/admin/api',httponly=True,secure=os.getenv('RAG_ADMIN_INSECURE_LOCAL')!='1',samesite='strict')
+    response.headers['Cache-Control'] = 'no-store'
     return {'authenticated':False}
 
 @router.get('/collections')
