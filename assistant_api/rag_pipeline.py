@@ -86,8 +86,11 @@ class RAGPipeline:
                 if settings.get("catalog") and self.object_registry is None:
                     self.object_registry = ObjectRegistry(DB_DIR / "objects" / "registry.db")
             from admin.state import State
-            from admin.recovery import pending_snapshots
+            from admin.recovery import pending_snapshots, replay_pending_sources
+            from admin.profile_settings import apply_saved
             state = State(DB_DIR / 'admin' / 'admin.db')
+            apply_saved(state,self.knowledge_bases,self.admin_modes)
+            replay_pending_sources(state,config.ADMIN_ROOT,self.knowledge_bases,self.admin_modes)
             pending = pending_snapshots(state, config.ADMIN_ROOT, self.admin_modes)
             for mode, settings in self.knowledge_bases.items():
                 if mode in pending:

@@ -166,6 +166,8 @@ app = FastAPI(
 
 
 app.include_router(admin_router)
+from admin.ui import router as admin_ui_router
+app.include_router(admin_ui_router)
 install(app, accept_budget=True)
 
 @app.exception_handler(RequestValidationError)

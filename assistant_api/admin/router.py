@@ -32,19 +32,24 @@ class Admin:
         self.root = Path(os.getenv('RAG_ADMIN_ROOT', str(DB_DIR.parent / 'rag')))
         self.lock = ProcessLock(DB_DIR / 'admin' / 'owner.lock')
 
-    def run(self, pipeline, job, mode):
+    def run(self, pipeline, job, mode, restore_from=None):
         phase = "snapshot"
         try:
             with pipeline.admin_gate.write(mode):
                 self.state.update(job,'running','snapshot')
                 snapshot = self.root / 'snapshots' / job
-                shutil.copytree(pipeline.knowledge_bases[mode]['data_dir'], snapshot)
+                shutil.copytree(restore_from or pipeline.knowledge_bases[mode]['data_dir'], snapshot)
+                if restore_from:
+                    from admin.restore import replay
+                    self.state.update(job,'running','restore_sources')
+                    phase = 'restore'
+                    replay(snapshot,pipeline.knowledge_bases[mode]['data_dir'])
                 self.state.update(job,'running','index')
                 phase = 'index'
                 count = synchronize(pipeline.vector_stores[mode],pipeline.object_registry,mode,pipeline.knowledge_bases[mode],snapshot)
                 self.state.update(job,'succeeded','verified',count)
         except Exception as exc:
-            self.state.update(job,'failed','recovery_required' if phase == 'index' else 'snapshot_failed',error=type(exc).__name__)
+            self.state.update(job,'failed','restore_required' if phase == 'restore' else 'recovery_required' if phase == 'index' else 'snapshot_failed',error=type(exc).__name__)
 
     def recover(self):
         # Startup sync has already reconciled live sources before publication.
@@ -130,7 +135,7 @@ def start(body: Target,request: Request):
     job = secrets.token_hex(16)
     with admin.state.db() as db:
         db.execute('BEGIN IMMEDIATE')
-        if db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') OR phase='recovery_required'").fetchone():
+        if db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') OR phase IN ('recovery_required','restore_required')").fetchone():
             raise HTTPException(409,'Synchronization already queued')
         db.execute('INSERT INTO jobs VALUES (?,?,?,?,?,?,?)',(job,body.mode,'queued','queued',time.time(),None,None))
     admin.executor.submit(admin.run,p,job,body.mode)
