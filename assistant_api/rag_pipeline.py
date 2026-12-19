@@ -336,6 +336,8 @@ class RAGPipeline:
 
 
 if __name__ == "__main__":
+    from admin.process_lock import cli_owner
+    cli_owner()
     # Тестирование RAG pipeline в API режиме
     import sys
     

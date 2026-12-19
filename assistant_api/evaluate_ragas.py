@@ -288,5 +288,7 @@ Answer Relevancy (Релевантность ответа):
 
 
 if __name__ == "__main__":
+    from admin.process_lock import cli_owner
+    cli_owner()
     evaluate_rag_system()
 

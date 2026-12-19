@@ -181,5 +181,7 @@ def main():
 
 
 if __name__ == "__main__":
+    from admin.process_lock import cli_owner
+    cli_owner()
     main()
 

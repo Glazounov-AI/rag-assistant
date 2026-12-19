@@ -145,8 +145,10 @@ async def lifespan(app: FastAPI):
         app.state.logger = None
 
     print("✅ HTTP API готово к работе")
-    if app.state.admin is not None:
-        app.state.admin.lock.acquire()
+    from admin.process_lock import ProcessLock
+    from paths import DB_DIR
+    owner = app.state.admin.lock if app.state.admin is not None else ProcessLock(DB_DIR / 'admin' / 'owner.lock')
+    owner.acquire()
     task = asyncio.create_task(initialize())
     try:
         yield
@@ -156,7 +158,7 @@ async def lifespan(app: FastAPI):
         await task
         if app.state.admin is not None:
             await asyncio.to_thread(app.state.admin.executor.shutdown, wait=True)
-            app.state.admin.lock.close()
+        owner.close()
 
 
 app = FastAPI(

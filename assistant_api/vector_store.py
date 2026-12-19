@@ -538,6 +538,8 @@ class VectorStore:
 
 
 if __name__ == "__main__":
+    from admin.process_lock import cli_owner
+    cli_owner()
     # Тестирование векторного хранилища
     import sys
     

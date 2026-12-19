@@ -30,3 +30,15 @@ class ProcessLock:
         if self.handle is not None:
             self.handle.close()
             self.handle = None
+
+
+def cli_owner():
+    """Hold ownership until interpreter exit; never run CLI against managed sources."""
+    import atexit
+    import os
+    from paths import DB_DIR
+    if os.getenv('RAG_ADMIN_ENABLED') == '1':
+        raise SystemExit('Managed database: use administration API instead of CLI')
+    lock = ProcessLock(DB_DIR / 'admin' / 'owner.lock')
+    lock.acquire()
+    atexit.register(lock.close)
