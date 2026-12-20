@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from vector_store import embedding_tokens
 
 _generation_usage = ContextVar("generation_usage", default=None)
-from openai import OpenAI
+from providers.openai_adapter import create_client, registry
 
 from vector_store import VectorStore
 from cache import RAGCache
@@ -45,7 +45,7 @@ class RAGPipeline:
             raise ValueError("OPENAI_API_KEY не установлен")
         
         self.model = model
-        self.openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), timeout=15.0, max_retries=0)
+        self.openai_client = create_client(timeout=15.0)
         data_dir = str(data_dir or config.DATA_DIR)
 
         # Настройки режимов и коллекций
@@ -174,7 +174,7 @@ class RAGPipeline:
         settings = self.knowledge_bases[mode]
         system_prompt = settings.get("system_prompt", config.SYSTEM_PROMPT)
 
-        response = self.openai_client.chat.completions.create(
+        response = registry.generation("openai", client=self.openai_client).complete(
             model=settings.get("model", self.model),
             messages=[
                 {"role": "system", "content": system_prompt},
@@ -185,9 +185,8 @@ class RAGPipeline:
             timeout=remaining(15.0, reserve=0.25)
         )
         
-        usage = getattr(response, "usage", None)
-        _generation_usage.set({"input_tokens": getattr(usage, "prompt_tokens", None), "output_tokens": getattr(usage, "completion_tokens", None)})
-        return response.choices[0].message.content.strip()
+        _generation_usage.set({"input_tokens": response.input_tokens, "output_tokens": response.output_tokens})
+        return response.content.strip()
     
     def query(
         self,

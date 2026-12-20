@@ -14,7 +14,7 @@ from typing import List, Dict, Any
 import os
 import hashlib
 import uuid
-from openai import OpenAI
+from providers.openai_adapter import create_client, registry
 from dotenv import load_dotenv
 from pathlib import Path
 
@@ -60,7 +60,7 @@ class VectorStore:
             print(f"Создана новая коллекция '{collection_name}'")
         
         # OpenAI клиент для создания embeddings
-        self.openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), timeout=10.0, max_retries=0)
+        self.openai_client = create_client(timeout=10.0)
     
     def _chunk_text(self, text: str) -> List[str]:
         """
@@ -453,13 +453,13 @@ class VectorStore:
             вектор embeddings
         """
         with stage("provider_embedding"):
-            response = self.openai_client.embeddings.create(
-                input=text,
+            response = registry.embedding("openai", client=self.openai_client).embed(
+                text=text,
                 model=config.EMBEDDING_MODEL,
                 timeout=remaining(10.0, reserve=0.25)
             )
-        embedding_tokens.set(getattr(getattr(response, "usage", None), "total_tokens", None))
-        return response.data[0].embedding
+        embedding_tokens.set(response.tokens)
+        return response.vector
     
     def exact_sources(self, sources):
         # Read only indexed chunks from the authorized collection, never filesystem paths.

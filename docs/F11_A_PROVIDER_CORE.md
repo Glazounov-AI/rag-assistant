@@ -1,0 +1,4 @@
+# F11-A Provider Core
+Base: 1192f971aa4827e20eb91fa503858199f2a23390 (v1.3.0).
+Generation and embedding contracts are separate. OpenAI adapter normalizes results and preserves request parameters, timeouts, token accounting and strict JSON schema. The three runtime paths use the registry. Existing SDK error mapping and client injection remain for compatibility; provider-neutral errors, provider selection, credentials, cache identity and embedding migration are F11-B work. No change to profiles, indexes, legacy assistant_giga or production deployment. No fallback or automatic provider switching.
+Acceptance: run complete offline regression in Python 3.14.4 Docker test image, then Service Desk regression independently. Do not merge or deploy before acceptance. Four focused adapter/registry tests passed in packaging environment Python 3.13; full runtime regression not run there.
