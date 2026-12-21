@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from vector_store import embedding_tokens
 
 _generation_usage = ContextVar("generation_usage", default=None)
-from providers.openai_adapter import create_client, registry
+from providers.registry import create_client, registry
 
 from vector_store import VectorStore
 from cache import RAGCache

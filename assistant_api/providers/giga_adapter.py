@@ -5,17 +5,17 @@ import uuid
 import json
 import math
 import httpx
-from . import Completion, Embedding
+from . import Completion, Embedding, ProviderUnavailable, ProviderStatus
+from threading import Lock
+import hashlib
 
-class ProviderUnavailable(Exception): pass
-class ProviderStatus(Exception):
-    def __init__(self, status_code):
-        self.status_code = status_code
-        super().__init__('Provider HTTP error')
+_token_lock = Lock()
+_token_cache = {}
 
 class GigaChat:
     def __init__(self, client=None):
         self.client = client
+        self._tokens = {}
 
     def _post(self, path, payload, timeout):
         key = os.getenv('GIGACHAT_AUTH_KEY')
@@ -31,8 +31,37 @@ class GigaChat:
             if response.status_code >= 300: raise ProviderStatus(response.status_code)
             return response.json()
         def execute(client):
-            token = send(client, 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth', headers={'Authorization': 'Basic '+key, 'RqUID': str(uuid.uuid4()), 'Accept':'application/json'}, data={'scope':os.getenv('GIGACHAT_SCOPE','GIGACHAT_API_PERS')})['access_token']
-            return send(client, 'https://gigachat.devices.sberbank.ru/api/v1/'+path, headers={'Authorization':'Bearer '+token}, json=payload)
+            scope = os.getenv('GIGACHAT_SCOPE','GIGACHAT_API_PERS')
+            cache_key = (hashlib.sha256(key.encode()).digest(), scope, os.getenv('GIGACHAT_CA_FILE'))
+            # Injected clients are isolated from the process-wide credential cache.
+            cache = _token_cache if self.client is None else self._tokens
+            if not _token_lock.acquire(timeout=budget()):
+                raise TimeoutError('Provider token deadline')
+            try:
+                token, expiry = cache.get(cache_key, (None, 0))
+                if expiry <= time.monotonic():
+                    auth = send(client, 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth', headers={'Authorization': 'Basic '+key, 'RqUID': str(uuid.uuid4()), 'Accept':'application/json'}, data={'scope':scope})
+                    token = auth['access_token']
+                    if not isinstance(token, str) or not token:
+                        raise ProviderUnavailable('Invalid access token')
+                    ttl = float(auth.get('expires_at', 0))/1000 - time.time() - 60
+                    cache.clear()
+                    if ttl > 0:
+                        cache[cache_key] = (token, time.monotonic()+min(ttl, 1800))
+            finally:
+                _token_lock.release()
+            try:
+                return send(client, 'https://gigachat.devices.sberbank.ru/api/v1/'+path, headers={'Authorization':'Bearer '+token}, json=payload)
+            except ProviderStatus as exc:
+                if exc.status_code == 401:
+                    if _token_lock.acquire(timeout=max(0, end-time.monotonic())):
+                        try:
+                            if cache.get(cache_key, (None, 0))[0] == token:
+                                cache.pop(cache_key, None)
+                        finally:
+                            _token_lock.release()
+                raise
+
         try:
             if self.client is not None: return execute(self.client)
             import ssl

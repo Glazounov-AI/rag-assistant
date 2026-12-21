@@ -44,3 +44,10 @@ class ProviderRegistry:
 
     def embedding(self, name: str, **kwargs) -> EmbeddingProvider:
         return self._embedding[name](**kwargs)
+
+class ProviderUnavailable(Exception): pass
+
+class ProviderStatus(Exception):
+    def __init__(self, status_code):
+        self.status_code = status_code
+        super().__init__('Provider HTTP error')

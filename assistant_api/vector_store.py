@@ -14,7 +14,7 @@ from typing import List, Dict, Any
 import os
 import hashlib
 import uuid
-from providers.openai_adapter import create_client, registry
+from providers.registry import create_client, registry
 from dotenv import load_dotenv
 from pathlib import Path
 

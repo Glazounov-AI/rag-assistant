@@ -1,0 +1,5 @@
+# F11-B2 consolidation
+
+Remove the tracked legacy application only. Its history remains in Git; do not delete local databases, volumes or untracked files. The legacy sample document has one additional GigaChat paragraph, preserved in the common sample. The common RAGAS evaluator remains. Four legacy tests are retired: common profile routing/cache isolation and document synchronization are covered by test_f2_regression and test_portfolio_sync. Three new tests cover OAuth reuse/invalidation and legacy index compatibility. Expected total: 147 tests.
+
+OAuth cache is process-local, keyed by credential digest, scope and CA path, with expiry margin; missing expiry disables caching. HTTP 401 invalidates the cached token without retrying the request. Provider HTTP/connection/timeout exceptions are normalized at the adapter boundary. OpenAI client injection remains for compatibility; no claim of complete provider-independent client lifecycle. Existing OpenAI defaults and no automatic fallback remain. Production index provenance and real provider calls still require acceptance.

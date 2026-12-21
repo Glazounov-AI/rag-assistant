@@ -1,7 +1,24 @@
 """OpenAI transport; preserve F10 request parameters and SDK error semantics."""
-from . import Completion, Embedding, ProviderRegistry
+from . import Completion, Embedding, ProviderUnavailable, ProviderStatus
+from functools import wraps
+
+def normalize_errors(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        from openai import APITimeoutError, APIConnectionError, APIStatusError
+        try:
+            return fn(*args, **kwargs)
+        except APITimeoutError:
+            raise TimeoutError("Provider timeout") from None
+        except APIConnectionError:
+            raise ProviderUnavailable("Provider unavailable") from None
+        except APIStatusError as exc:
+            raise ProviderStatus(exc.status_code) from None
+    return wrapped
 
 
+
+@normalize_errors
 def create_client(*, timeout):
     from openai import OpenAI
     return OpenAI(timeout=timeout, max_retries=0)
@@ -11,6 +28,7 @@ class OpenAIGeneration:
     def __init__(self, client):
         self.client = client
 
+    @normalize_errors
     def complete(self, *, model, messages, temperature, max_tokens, timeout, schema=None, schema_name=None):
         args = dict(model=model, messages=messages, temperature=temperature, timeout=timeout)
         if schema is None:
@@ -30,12 +48,11 @@ class OpenAIEmbedding:
     def __init__(self, client):
         self.client = client
 
+    @normalize_errors
     def embed(self, *, text, model, timeout):
         response = self.client.embeddings.create(input=text, model=model, timeout=timeout)
         return Embedding(response.data[0].embedding, getattr(getattr(response, 'usage', None), 'total_tokens', None))
 
 
-registry = ProviderRegistry()
-registry.register('openai', generation=OpenAIGeneration, embedding=OpenAIEmbedding)
-from .giga_adapter import GigaChat
-registry.register('gigachat', generation=GigaChat, embedding=GigaChat)
+# Compatibility export for existing integrations.
+from .registry import registry
