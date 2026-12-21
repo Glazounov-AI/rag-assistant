@@ -44,12 +44,17 @@ class RAGPipeline:
         # OpenAI credentials are needed only for configured OpenAI capabilities.
         
         self.model = model
-        self.openai_client = create_client(timeout=15.0) if any(p.get("generation_provider", "openai") == "openai" for p in config.KNOWLEDGE_BASES.values()) else None
         data_dir = str(data_dir or config.DATA_DIR)
 
         # Настройки режимов и коллекций
         self.default_mode = config.DEFAULT_MODE
         self.knowledge_bases = config.KNOWLEDGE_BASES
+        self.admin_modes = config.ADMIN_MODES
+        if os.getenv('RAG_ADMIN_ENABLED') == '1':
+            from admin.state import State
+            from admin.profile_settings import apply_saved
+            apply_saved(State(DB_DIR / 'admin' / 'admin.db'), self.knowledge_bases, self.admin_modes)
+        self.openai_client = create_client(timeout=15.0) if any(p.get("generation_provider", "openai") == "openai" for p in config.KNOWLEDGE_BASES.values()) else None
         
         if collection_name != self.knowledge_bases[self.default_mode]["collection"]:
             raise ValueError(
@@ -86,9 +91,7 @@ class RAGPipeline:
                     self.object_registry = ObjectRegistry(DB_DIR / "objects" / "registry.db")
             from admin.state import State
             from admin.recovery import pending_snapshots, replay_pending_sources
-            from admin.profile_settings import apply_saved
             state = State(DB_DIR / 'admin' / 'admin.db')
-            apply_saved(state,self.knowledge_bases,self.admin_modes)
             replay_pending_sources(state,config.ADMIN_ROOT,self.knowledge_bases,self.admin_modes)
             pending = pending_snapshots(state, config.ADMIN_ROOT, self.admin_modes)
             for mode, settings in self.knowledge_bases.items():

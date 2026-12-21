@@ -88,7 +88,7 @@ def remove(body: Delete,request: Request): return change(request,body,True)
 def profiles(request: Request):
     authorized(request)
     p=pipeline_for(request)
-    keys=('collection','model','top_k','max_tokens','temperature','cache_enabled','log_content')
+    keys=('collection','generation_provider','embedding_provider','embedding_model','model','top_k','max_tokens','temperature','cache_enabled','log_content')
     return {m:{k:s[k] for k in keys if k in s} for m,s in p.knowledge_bases.items()}
 @router.get('/admin/api/ui/snapshots')
 def snapshots(request: Request):
@@ -104,10 +104,11 @@ class ProfileEdit(Settings):
 def profile_view(admin,p,mode):
     s=p.knowledge_bases[mode]
     active={k:s.get(k,getattr(config,k.upper())) for k in ('top_k','max_tokens','temperature')}
-    pending=saved(admin.state).get(mode,active)
+    active.update(generation_provider=s.get('generation_provider','openai'), model=s.get('model',config.MODEL))
+    pending={**active, **saved(admin.state).get(mode,{})}
     import json
     revision=hashlib.sha256(json.dumps(pending,sort_keys=True).encode()).hexdigest()
-    return {'active':active,'saved':pending,'revision':revision,'managed':mode in p.admin_modes}
+    return {'active':active,'saved':pending,'revision':revision,'managed':mode in p.admin_modes,'embedding_provider':s.get('embedding_provider','openai'),'embedding_model':s.get('embedding_model',config.EMBEDDING_MODEL)}
 @router.get('/admin/api/ui/profile')
 def profile(request:Request,mode:str):
     admin=authorized(request); p=pipeline_for(request,mode)
@@ -120,9 +121,12 @@ def edit_profile(body:ProfileEdit,request:Request):
     with admin.state.db() as db:
         db.execute('BEGIN IMMEDIATE'); table(db)
         row=db.execute('SELECT payload FROM profile_settings WHERE mode=?',(body.mode,)).fetchone()
-        current=Settings.model_validate_json(row['payload']).model_dump() if row else {k:p.knowledge_bases[body.mode].get(k,getattr(config,k.upper())) for k in ('top_k','max_tokens','temperature')}
+        s=p.knowledge_bases[body.mode]
+        current={k:s.get(k,getattr(config,k.upper())) for k in ('top_k','max_tokens','temperature')}
+        current.update(generation_provider=s.get('generation_provider','openai'),model=s.get('model',config.MODEL))
+        if row: current.update(Settings.model_validate_json(row['payload']).model_dump(exclude_none=True))
         if hashlib.sha256(json.dumps(current,sort_keys=True).encode()).hexdigest()!=body.revision: raise HTTPException(409,'Profile changed; reload')
-        values=body.model_dump(exclude={'mode','revision'})
+        values={**current, **body.model_dump(exclude={'mode','revision'},exclude_none=True)}
         db.execute('INSERT OR REPLACE INTO profile_settings VALUES (?,?)',(body.mode,json.dumps(values)))
         db.execute('INSERT INTO audit VALUES (?,?,?)',(time.time(),'profile_save',body.mode))
     return profile_view(admin,p,body.mode)
@@ -146,3 +150,35 @@ def restore(body:Restore,request:Request):
         db.execute('INSERT INTO audit VALUES (?,?,?)',(time.time(),'restore_requested',body.snapshot))
     admin.executor.submit(admin.run,p,job,body.mode,path)
     return {'id':job}
+
+class ProviderProbe(BaseModel):
+    mode: str
+    capability: str
+    provider: str
+    model: str = Field(min_length=1,max_length=128,pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]*$")
+
+from threading import Lock
+_probe_lock = Lock()
+@router.post('/admin/api/ui/provider-test')
+def provider_test(body: ProviderProbe, request: Request):
+    authorized(request,True)
+    p=pipeline_for(request,body.mode)
+    if body.mode not in p.admin_modes: raise HTTPException(403,'Read-only profile')
+    if body.provider not in ('openai','gigachat') or body.capability not in ('generation','embedding'):
+        raise HTTPException(422,'Invalid provider or capability')
+    if not _probe_lock.acquire(blocking=False): raise HTTPException(429,'Probe already running')
+    try:
+        from providers.registry import registry, create_client
+        from contextlib import nullcontext
+        with (create_client(timeout=10) if body.provider=='openai' else nullcontext(None)) as client:
+            if body.capability=='generation':
+                result=registry.generation(body.provider,client=client).complete(model=body.model,messages=[{'role':'system','content':'Reply OK.'},{'role':'user','content':'OK'}],temperature=0,max_tokens=16,timeout=10)
+                if not result.content: raise ValueError('Empty result')
+            else:
+                result=registry.embedding(body.provider,client=client).embed(text='RAG provider connectivity test',model=body.model,timeout=10)
+                if not result.vector: raise ValueError('Empty vector')
+        return {'ok':True}
+    except Exception:
+        raise HTTPException(502,'Provider probe failed; check credentials, model, TLS and network') from None
+    finally:
+        _probe_lock.release()
