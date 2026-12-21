@@ -6,6 +6,7 @@ from observability import remaining, stage
 from jsonschema import Draft202012Validator
 from providers.openai_adapter import create_client, registry
 from openai import APITimeoutError, APIConnectionError, APIStatusError
+from providers.giga_adapter import ProviderUnavailable, ProviderStatus
 from fastapi import HTTPException
 
 
@@ -20,12 +21,13 @@ def generate(entry, text, client=None):
     profile, prompt, schema = entry
     started = time.perf_counter()
     try:
-        if client is None:
+        provider = getattr(profile, "provider", "openai")
+        if client is None and provider == "openai":
             client = create_client(timeout=profile.timeout_seconds)
             with client:
                 return generate(entry, text, client)
         with stage("provider_generation"):
-            response = registry.generation("openai", client=client).complete(
+            response = registry.generation(provider, client=client).complete(
             model=profile.model,
             messages=[{'role': 'system', 'content': prompt}, {'role': 'user', 'content': text}],
             schema=schema, schema_name=profile.profile,
@@ -35,9 +37,9 @@ def generate(entry, text, client=None):
         )
     except (APITimeoutError, TimeoutError):
         raise HTTPException(504, 'Generation timed out') from None
-    except APIConnectionError:
+    except (APIConnectionError, ProviderUnavailable):
         raise HTTPException(503, 'Generation provider unavailable') from None
-    except APIStatusError as exc:
+    except (APIStatusError, ProviderStatus) as exc:
         raise HTTPException(503 if exc.status_code == 429 or exc.status_code >= 500 else 502, 'Generation provider error') from None
     except HTTPException:
         raise

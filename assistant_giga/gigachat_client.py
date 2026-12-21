@@ -53,7 +53,7 @@ class GigaChatClient:
                 self.oauth_url,
                 headers=headers,
                 data=payload,
-                verify=False  # Для работы с сертификатом Сбера
+                verify=os.getenv("GIGACHAT_CA_FILE") or True, timeout=15
             )
             response.raise_for_status()
             
@@ -112,7 +112,7 @@ class GigaChatClient:
                 url,
                 headers=self._get_headers(),
                 json=payload,
-                verify=False
+                verify=os.getenv("GIGACHAT_CA_FILE") or True, timeout=15
             )
             response.raise_for_status()
             
@@ -145,7 +145,7 @@ class GigaChatClient:
                 url,
                 headers=self._get_headers(),
                 json=payload,
-                verify=False
+                verify=os.getenv("GIGACHAT_CA_FILE") or True, timeout=15
             )
             response.raise_for_status()
             
@@ -153,22 +153,8 @@ class GigaChatClient:
             return [item['embedding'] for item in data['data']]
             
         except Exception as e:
-            # Если embeddings API недоступен, используем заглушку
-            print(f"⚠️  Embeddings API недоступен, используется fallback: {e}")
-            # Возвращаем простые хеш-based embeddings как fallback
-            import hashlib
-            embeddings = []
-            for text in texts:
-                # Создаем простой 768-мерный вектор из хеша
-                hash_obj = hashlib.sha256(text.encode())
-                hash_bytes = hash_obj.digest()
-                # Расширяем до 768 измерений
-                vector = []
-                for i in range(768):
-                    vector.append((hash_bytes[i % len(hash_bytes)] / 255.0) - 0.5)
-                embeddings.append(vector)
-            return embeddings
-    
+            raise RuntimeError("GigaChat embeddings unavailable") from None
+
     def get_models(self) -> List[Dict[str, Any]]:
         """
         Получение списка доступных моделей.
@@ -182,7 +168,7 @@ class GigaChatClient:
             response = requests.get(
                 url,
                 headers=self._get_headers(),
-                verify=False
+                verify=os.getenv("GIGACHAT_CA_FILE") or True, timeout=15
             )
             response.raise_for_status()
             

@@ -17,6 +17,7 @@ from generation_profiles import load_generation_profiles
 from config import GENERATION_PROFILES_DIR, GENERATION_ACCESS_KEY, RAG_PACKAGES_DIR
 from integration_packages import generation
 from openai import APITimeoutError, APIConnectionError, APIStatusError
+from providers.giga_adapter import ProviderUnavailable, ProviderStatus
 import asyncio
 from observability import install, stage
 import time
@@ -253,9 +254,9 @@ def query(request: QueryRequest, http_request: Request):
         raise HTTPException(503, "Synchronization in progress") from None
     except (APITimeoutError, TimeoutError):
         raise HTTPException(status_code=504, detail="Превышено время ожидания LLM") from None
-    except APIConnectionError:
+    except (APIConnectionError, ProviderUnavailable):
         raise HTTPException(503, "Provider unavailable") from None
-    except APIStatusError as exc:
+    except (APIStatusError, ProviderStatus) as exc:
         raise HTTPException(503 if exc.status_code == 429 or exc.status_code >= 500 else 502, "Provider error") from None
     except Exception:
         raise HTTPException(
@@ -379,9 +380,9 @@ def retrieve_endpoint(request: RetrieveRequest, http_request: Request):
         raise HTTPException(503, "Synchronization in progress") from None
     except (APITimeoutError, TimeoutError):
         raise HTTPException(504, 'Provider timeout') from None
-    except APIConnectionError:
+    except (APIConnectionError, ProviderUnavailable):
         raise HTTPException(503, 'Provider unavailable') from None
-    except APIStatusError as exc:
+    except (APIStatusError, ProviderStatus) as exc:
         raise HTTPException(503 if exc.status_code == 429 or exc.status_code >= 500 else 502, 'Provider error') from None
     except Exception:
         raise HTTPException(500, 'Retrieval failed') from None

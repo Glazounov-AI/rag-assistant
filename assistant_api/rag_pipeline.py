@@ -41,11 +41,10 @@ class RAGPipeline:
             model: модель OpenAI для генерации ответов
         """
         # Проверка API ключа
-        if not os.getenv("OPENAI_API_KEY"):
-            raise ValueError("OPENAI_API_KEY не установлен")
+        # OpenAI credentials are needed only for configured OpenAI capabilities.
         
         self.model = model
-        self.openai_client = create_client(timeout=15.0)
+        self.openai_client = create_client(timeout=15.0) if any(p.get("generation_provider", "openai") == "openai" for p in config.KNOWLEDGE_BASES.values()) else None
         data_dir = str(data_dir or config.DATA_DIR)
 
         # Настройки режимов и коллекций
@@ -61,7 +60,7 @@ class RAGPipeline:
         # Инициализация векторных хранилищ
         print("Инициализация векторных хранилищ...")
 
-        self.vector_store = VectorStore(collection_name=collection_name)
+        self.vector_store = VectorStore(collection_name=collection_name, **self._embedding_settings(self.knowledge_bases[self.default_mode]))
 
         self.vector_stores = {
             self.default_mode: self.vector_store,
@@ -72,7 +71,7 @@ class RAGPipeline:
                 continue
 
             self.vector_stores[mode] = VectorStore(
-                collection_name=settings["collection"]
+                collection_name=settings["collection"], **self._embedding_settings(settings)
             )
 
         from admin.coordinator import Coordinator
@@ -120,6 +119,10 @@ class RAGPipeline:
         
         print("RAG Pipeline инициализирован (API mode)")
     
+    @staticmethod
+    def _embedding_settings(settings):
+        return dict(embedding_provider=settings.get("embedding_provider", "openai"), embedding_model=settings.get("embedding_model", config.EMBEDDING_MODEL))
+
     def _create_prompt(self, query: str, context_docs: List[Dict[str, Any]]) -> str:
         """
         Создание промпта для LLM с контекстом.
@@ -174,7 +177,7 @@ class RAGPipeline:
         settings = self.knowledge_bases[mode]
         system_prompt = settings.get("system_prompt", config.SYSTEM_PROMPT)
 
-        response = registry.generation("openai", client=self.openai_client).complete(
+        response = registry.generation(settings.get("generation_provider", "openai"), client=self.openai_client if settings.get("generation_provider", "openai") == "openai" else None).complete(
             model=settings.get("model", self.model),
             messages=[
                 {"role": "system", "content": system_prompt},
@@ -234,7 +237,7 @@ class RAGPipeline:
                 return execute(self.object_registry, mode, user_query, settings["catalog"], strategy, args)
         model = settings.get("model", self.model)
         use_cache = sources is None and use_cache and settings.get("cache_enabled", True)
-        signature = json.dumps(["f2-v1", model, settings.get("system_prompt", config.SYSTEM_PROMPT), settings.get("top_k", config.TOP_K), settings.get("temperature", config.TEMPERATURE), settings.get("max_tokens", config.MAX_TOKENS)], ensure_ascii=False)
+        signature = json.dumps(["f11-v1", settings.get("generation_provider", "openai"), settings.get("embedding_provider", "openai"), settings.get("embedding_model", config.EMBEDDING_MODEL), model, settings.get("system_prompt", config.SYSTEM_PROMPT), settings.get("top_k", config.TOP_K), settings.get("temperature", config.TEMPERATURE), settings.get("max_tokens", config.MAX_TOKENS)], ensure_ascii=False)
         kb_version = vector_store.get_index_version() + ":" + hashlib.sha256(signature.encode()).hexdigest()
         started = time.perf_counter()
         embedding_tokens.set(None)
@@ -284,7 +287,7 @@ class RAGPipeline:
             pass
         
         # Шаг 4: Генерация ответа через API
-        print(f"[*] Генерация ответа через OpenAI API ({model})...")
+        print(f"[*] Генерация ответа ({model})...")
         with stage("completion"):
             answer = self._generate_answer(prompt, mode=mode)
         print("[+] Ответ получен от API")

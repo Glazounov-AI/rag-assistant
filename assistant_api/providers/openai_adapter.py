@@ -37,3 +37,5 @@ class OpenAIEmbedding:
 
 registry = ProviderRegistry()
 registry.register('openai', generation=OpenAIGeneration, embedding=OpenAIEmbedding)
+from .giga_adapter import GigaChat
+registry.register('gigachat', generation=GigaChat, embedding=GigaChat)

@@ -33,7 +33,7 @@ else:
 class VectorStore:
     """Векторное хранилище на основе ChromaDB."""
     
-    def __init__(self, collection_name: str = config.COLLECTION_NAME, persist_directory: str | Path | None = None):
+    def __init__(self, collection_name: str = config.COLLECTION_NAME, persist_directory: str | Path | None = None, *, embedding_provider="openai", embedding_model=None):
         """
         Инициализация векторного хранилища.
         
@@ -55,12 +55,25 @@ class VectorStore:
         except Exception:
             self.collection = self.client.create_collection(
                 name=collection_name,
-                metadata={"hnsw:space": "cosine"}
+                metadata={"hnsw:space": "cosine", "rag_embedding_identity": embedding_provider + ":" + (embedding_model or config.EMBEDDING_MODEL)}
             )
             print(f"Создана новая коллекция '{collection_name}'")
         
-        # OpenAI клиент для создания embeddings
-        self.openai_client = create_client(timeout=10.0)
+        self.embedding_provider = embedding_provider
+        self.embedding_model = embedding_model or config.EMBEDDING_MODEL
+        identity = embedding_provider + ':' + self.embedding_model
+        legacy = 'openai:text-embedding-3-small'
+        metadata = self.collection.metadata or {}
+        stored = metadata.get('rag_embedding_identity')
+        if stored is None and self.collection.count() and identity != legacy:
+            raise ValueError('Existing legacy index: use a new collection for embedding changes')
+        if stored is not None and stored != identity:
+            raise ValueError('Embedding identity mismatch: use a new collection')
+        if stored is None and (identity != legacy or not self.collection.count()):
+            updated_metadata = {k: v for k, v in metadata.items() if k != 'hnsw:space'}
+            updated_metadata['rag_embedding_identity'] = identity
+            self.collection.modify(metadata=updated_metadata)
+        self.openai_client = create_client(timeout=10.0) if embedding_provider == 'openai' else None
     
     def _chunk_text(self, text: str) -> List[str]:
         """
@@ -250,15 +263,16 @@ class VectorStore:
             if path.is_file() and path.suffix.lower() in config.DATA_EXTENSIONS
         )
 
-    @staticmethod
-    def _index_config_hash() -> str:
+    def _index_config_hash(self) -> str:
         """SHA-256 параметров построения векторного индекса."""
         settings = (
-            config.EMBEDDING_MODEL,
+            getattr(self, "embedding_model", config.EMBEDDING_MODEL),
             config.CHUNK_SIZE,
             config.CHUNK_OVERLAP,
             config.MIN_CHUNK_SIZE,
         )
+        if getattr(self, "embedding_provider", "openai") != "openai":
+            settings += (self.embedding_provider,)
         return hashlib.sha256(repr(settings).encode("utf-8")).hexdigest()
 
     def get_index_version(self) -> str:
@@ -453,9 +467,9 @@ class VectorStore:
             вектор embeddings
         """
         with stage("provider_embedding"):
-            response = registry.embedding("openai", client=self.openai_client).embed(
+            response = registry.embedding(getattr(self, "embedding_provider", "openai"), client=self.openai_client).embed(
                 text=text,
-                model=config.EMBEDDING_MODEL,
+                model=getattr(self, "embedding_model", config.EMBEDDING_MODEL),
                 timeout=remaining(10.0, reserve=0.25)
             )
         embedding_tokens.set(response.tokens)

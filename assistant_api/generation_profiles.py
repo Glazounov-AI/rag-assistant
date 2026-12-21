@@ -12,6 +12,7 @@ class GenerationProfile(BaseModel):
     profile: Annotated[str, Field(pattern=r'^[a-z][a-z0-9_]{0,127}$')]
     version: str = Field(min_length=1)
     model: str = Field(min_length=1)
+    provider: Annotated[str, Field(pattern=r"^(openai|gigachat)$")] = "openai"
     prompt_file: str
     schema_file: str
     temperature: float = Field(default=0, ge=0, le=2)

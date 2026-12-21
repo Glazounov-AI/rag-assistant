@@ -29,6 +29,13 @@ def load_profiles(directory, existing):
             raise ValueError("Explicit cache and logging policy required")
         if not isinstance(p.get("model"),str) or not p["model"].strip():
             raise ValueError("Model required")
+        for key in ("generation_provider", "embedding_provider"):
+            if p.get(key, "openai") not in ("openai", "gigachat"):
+                raise ValueError("Invalid provider")
+        if "embedding_model" in p and (not isinstance(p["embedding_model"], str) or not p["embedding_model"].strip()):
+            raise ValueError("Invalid embedding model")
+        if p.get("embedding_provider") == "gigachat" and not p.get("embedding_model"):
+            raise ValueError("Explicit embedding model required")
         p["data_dir"] = (manifest.parent / p["data_dir"]).resolve()
         if not p["data_dir"].is_dir() or not any(x.is_file() and x.suffix.lower() in {".md",".txt",".markdown"} for x in p["data_dir"].iterdir()):
             raise ValueError("Empty or missing knowledge base")
