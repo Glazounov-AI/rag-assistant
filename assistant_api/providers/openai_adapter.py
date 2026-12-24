@@ -30,6 +30,10 @@ class OpenAIGeneration:
 
     @normalize_errors
     def complete(self, *, model, messages, temperature, max_tokens, timeout, schema=None, schema_name=None):
+        from .registry import LazyClient
+        if isinstance(self.client, LazyClient):
+            with self.client.operation() as client:
+                return OpenAIGeneration(client).complete(model=model, messages=messages, temperature=temperature, max_tokens=max_tokens, timeout=timeout, schema=schema, schema_name=schema_name)
         args = dict(model=model, messages=messages, temperature=temperature, timeout=timeout)
         if schema is None:
             args['max_tokens'] = max_tokens
@@ -50,6 +54,10 @@ class OpenAIEmbedding:
 
     @normalize_errors
     def embed(self, *, text, model, timeout):
+        from .registry import LazyClient
+        if isinstance(self.client, LazyClient):
+            with self.client.operation() as client:
+                return OpenAIEmbedding(client).embed(text=text, model=model, timeout=timeout)
         response = self.client.embeddings.create(input=text, model=model, timeout=timeout)
         return Embedding(response.data[0].embedding, getattr(getattr(response, 'usage', None), 'total_tokens', None))
 

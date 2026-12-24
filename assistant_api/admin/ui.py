@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
-from admin.router import service, authorized, pipeline_for
+from admin.router import service, authorized, pipeline_for, profile_context
 
 router = APIRouter()
 WEB = Path(__file__).parent / 'web'
@@ -87,7 +87,7 @@ def remove(body: Delete,request: Request): return change(request,body,True)
 @router.get('/admin/api/ui/profiles')
 def profiles(request: Request):
     authorized(request)
-    p=pipeline_for(request)
+    p=profile_context(request)
     keys=('collection','generation_provider','embedding_provider','embedding_model','model','top_k','max_tokens','temperature','cache_enabled','log_content')
     return {m:{k:s[k] for k in keys if k in s} for m,s in p.knowledge_bases.items()}
 @router.get('/admin/api/ui/snapshots')
@@ -111,11 +111,11 @@ def profile_view(admin,p,mode):
     return {'active':active,'saved':pending,'revision':revision,'managed':mode in p.admin_modes,'embedding_provider':s.get('embedding_provider','openai'),'embedding_model':s.get('embedding_model',config.EMBEDDING_MODEL)}
 @router.get('/admin/api/ui/profile')
 def profile(request:Request,mode:str):
-    admin=authorized(request); p=pipeline_for(request,mode)
-    return profile_view(admin,p,mode)
+    admin=authorized(request); p=profile_context(request,mode)
+    return {**profile_view(admin,p,mode), 'runtime_ready':getattr(request.app.state,'pipeline',None) is not None}
 @router.put('/admin/api/ui/profile')
 def edit_profile(body:ProfileEdit,request:Request):
-    admin=authorized(request,True); p=pipeline_for(request,body.mode)
+    admin=authorized(request,True); p=profile_context(request,body.mode)
     if body.mode not in p.admin_modes: raise HTTPException(403,'Read-only profile')
     import json
     with admin.state.db() as db:
@@ -162,7 +162,7 @@ _probe_lock = Lock()
 @router.post('/admin/api/ui/provider-test')
 def provider_test(body: ProviderProbe, request: Request):
     authorized(request,True)
-    p=pipeline_for(request,body.mode)
+    p=profile_context(request,body.mode)
     if body.mode not in p.admin_modes: raise HTTPException(403,'Read-only profile')
     if body.provider not in ('openai','gigachat') or body.capability not in ('generation','embedding'):
         raise HTTPException(422,'Invalid provider or capability')

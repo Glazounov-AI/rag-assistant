@@ -1,3 +1,5 @@
+from contextvars import ContextVar
+cache_scope = ContextVar("cache_scope", default="local-cli")
 from observability import remaining, stage
 """
 Основной RAG pipeline для API режима.
@@ -13,7 +15,7 @@ from contextvars import ContextVar
 from vector_store import embedding_tokens
 
 _generation_usage = ContextVar("generation_usage", default=None)
-from providers.registry import create_client, registry
+from providers.registry import create_client, registry, LazyClient
 
 from vector_store import VectorStore
 from cache import RAGCache
@@ -48,19 +50,25 @@ class RAGPipeline:
 
         # Настройки режимов и коллекций
         self.default_mode = config.DEFAULT_MODE
-        self.knowledge_bases = config.KNOWLEDGE_BASES
+        from copy import deepcopy
+        self.knowledge_bases = deepcopy(config.KNOWLEDGE_BASES)
         self.admin_modes = config.ADMIN_MODES
         if os.getenv('RAG_ADMIN_ENABLED') == '1':
             from admin.state import State
             from admin.profile_settings import apply_saved
             apply_saved(State(DB_DIR / 'admin' / 'admin.db'), self.knowledge_bases, self.admin_modes)
-        self.openai_client = create_client(timeout=15.0) if any(p.get("generation_provider", "openai") == "openai" for p in config.KNOWLEDGE_BASES.values()) else None
+        self.openai_client = LazyClient(15) if any(p.get("generation_provider", "openai") == "openai" for p in config.KNOWLEDGE_BASES.values()) else None
         
         if collection_name != self.knowledge_bases[self.default_mode]["collection"]:
             raise ValueError(
                 f"Коллекция {collection_name!r} не соответствует "
                 f"режиму {self.default_mode!r}"
             )
+
+        if os.getenv("RAG_ADMIN_ENABLED") == "1":
+            from admin.embedding_migration import apply_migrations
+            apply_migrations(state=State(DB_DIR / "admin" / "admin.db"), settings=self.knowledge_bases, managed=self.admin_modes)
+            collection_name = self.knowledge_bases[self.default_mode]["collection"]
 
         # Инициализация векторных хранилищ
         print("Инициализация векторных хранилищ...")
@@ -98,6 +106,7 @@ class RAGPipeline:
                 if mode in pending:
                     job, snapshot = pending[mode]
                     synchronize(self.vector_stores[mode], self.object_registry, mode, settings, snapshot)
+                print(f"Startup synchronization: {mode}")
                 synchronize(self.vector_stores[mode], self.object_registry, mode, settings)
                 if mode in pending:
                     state.update(job, 'interrupted', 'startup_reconciled')
@@ -239,8 +248,9 @@ class RAGPipeline:
             if strategy != "semantic":
                 return execute(self.object_registry, mode, user_query, settings["catalog"], strategy, args)
         model = settings.get("model", self.model)
-        use_cache = sources is None and use_cache and settings.get("cache_enabled", True)
-        signature = json.dumps(["f11-v1", settings.get("generation_provider", "openai"), settings.get("embedding_provider", "openai"), settings.get("embedding_model", config.EMBEDDING_MODEL), model, settings.get("system_prompt", config.SYSTEM_PROMPT), settings.get("top_k", config.TOP_K), settings.get("temperature", config.TEMPERATURE), settings.get("max_tokens", config.MAX_TOKENS)], ensure_ascii=False)
+        scope = cache_scope.get()
+        use_cache = scope is not None and sources is None and use_cache and settings.get("cache_enabled", True) and settings.get("log_content", True)
+        signature = json.dumps(["rev06-a4", scope, settings.get("generation_provider", "openai"), settings.get("embedding_provider", "openai"), settings.get("embedding_model", config.EMBEDDING_MODEL), model, settings.get("system_prompt", config.SYSTEM_PROMPT), settings.get("top_k", config.TOP_K), settings.get("temperature", config.TEMPERATURE), settings.get("max_tokens", config.MAX_TOKENS)], ensure_ascii=False)
         kb_version = vector_store.get_index_version() + ":" + hashlib.sha256(signature.encode()).hexdigest()
         started = time.perf_counter()
         embedding_tokens.set(None)

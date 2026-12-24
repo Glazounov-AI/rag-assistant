@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import shutil
+import sqlite3
 import tempfile
 from pathlib import Path
 from admin.process_lock import ProcessLock
@@ -50,6 +51,12 @@ def transfer(source, destination, restore=False):
             shutil.copytree(payload, target)
             if inventory(target) != expected or inventory(payload) != expected:
                 raise ValueError('Copy verification failed')
+            if restore:
+                admin_db = target / 'db' / 'admin' / 'admin.db'
+                if admin_db.is_file():
+                    with sqlite3.connect(admin_db) as db:
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+                            db.execute('DELETE FROM sessions')
             if not restore:
                 (stage/'manifest.json').write_text(json.dumps(expected, indent=2), encoding='utf-8')
             if destination.exists():

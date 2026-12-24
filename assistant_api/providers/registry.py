@@ -19,3 +19,16 @@ def create_client(*, timeout):
 registry = ProviderRegistry()
 registry.register('openai', generation=openai_generation, embedding=openai_embedding)
 registry.register('gigachat', generation=gigachat, embedding=gigachat)
+
+
+class LazyClient:
+    """Create and close a transport for each actual provider operation."""
+    def __init__(self, timeout):
+        self.timeout = timeout
+
+    def __getattr__(self, name):
+        # Adapter uses operation(), not this proxy as an SDK transport.
+        raise AttributeError(name)
+
+    def operation(self):
+        return create_client(timeout=self.timeout)

@@ -35,7 +35,7 @@ from config import (
 )
 from rate_limiter import RateLimiter
 
-from rag_pipeline import RAGPipeline
+from rag_pipeline import RAGPipeline, cache_scope
 from db_logger import QueryLogger
 
 
@@ -118,6 +118,7 @@ async def lifespan(app: FastAPI):
     app.state.admin = Admin() if os.getenv("RAG_ADMIN_ENABLED") == "1" else None
     app.state.pipeline = None
     app.state.index_state = "initializing"
+    app.state.index_error = None
     stopping = asyncio.Event()
     async def initialize():
         while not stopping.is_set():
@@ -127,10 +128,13 @@ async def lifespan(app: FastAPI):
                     app.state.admin.recover()
                 app.state.pipeline = pipeline
                 app.state.index_state = "ready"
+                app.state.index_error = None
                 return
             except Exception as exc:
                 app.state.index_state = "unavailable"
-                print("Index initialization failed:", type(exc).__name__)
+                from providers import ProviderStatus
+                app.state.index_error = type(exc).__name__ + (f" HTTP {exc.status_code}" if isinstance(exc, ProviderStatus) else "")
+                print("Index initialization failed:", app.state.index_error)
                 try:
                     await asyncio.wait_for(stopping.wait(), timeout=30)
                 except TimeoutError:
@@ -246,6 +250,7 @@ def query(request: QueryRequest, http_request: Request):
 
     # Замер только выполнения pipeline.query()
     started_at = time.perf_counter()
+    scope_token = cache_scope.set(identity)
     try:
         with (pipeline.admin_gate.read(request.mode) if hasattr(pipeline, "admin_gate") else nullcontext()), stage("query"):
             result = pipeline.query(request.query, mode=request.mode, **({"sources": request.sources} if request.sources is not None else {}), **({"exact_sources": True} if request.exact_sources else {}))
@@ -262,6 +267,9 @@ def query(request: QueryRequest, http_request: Request):
             status_code=500,
             detail="Ошибка обработки запроса",
         ) from None
+
+    finally:
+        cache_scope.reset(scope_token)
 
     response_time_ms = (time.perf_counter() - started_at) * 1000
 
@@ -281,7 +289,7 @@ def query(request: QueryRequest, http_request: Request):
                 usage=result.get("usage"),
             )
         except Exception as e:
-            print(f"⚠️  Не удалось записать лог запроса: {e}")
+            print("Query logging failed")
 
     return QueryResponse(
         query=result["query"],

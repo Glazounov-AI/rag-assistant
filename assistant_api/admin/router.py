@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from admin.state import State, digest
+from admin.credentials import Credentials, minimum
 from admin.sync import preview, synchronize
 from admin.coordinator import Busy
 from admin.process_lock import ProcessLock
@@ -23,7 +24,9 @@ class Target(BaseModel):
 
 class Admin:
     def __init__(self):
-        self.expected = os.environ['RAG_ADMIN_PASSWORD_HASH']
+        credential_path = os.getenv('RAG_ADMIN_CREDENTIAL_DB')
+        self.credentials = Credentials(credential_path) if credential_path else None
+        self.bootstrap_hash = os.environ.get('RAG_ADMIN_PASSWORD_HASH', '') if not self.credentials else ''
         salt, hashed = self.expected.split(':')
         if len(bytes.fromhex(salt)) != 16 or len(bytes.fromhex(hashed)) != 32:
             raise ValueError('Invalid admin password hash')
@@ -31,6 +34,10 @@ class Admin:
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.root = Path(os.getenv('RAG_ADMIN_ROOT', str(DB_DIR.parent / 'rag')))
         self.lock = ProcessLock(DB_DIR / 'admin' / 'owner.lock')
+
+    @property
+    def expected(self):
+        return self.credentials.current() if self.credentials else self.bootstrap_hash
 
     def run(self, pipeline, job, mode, restore_from=None):
         phase = "snapshot"
@@ -66,7 +73,7 @@ def service(request):
 
 def authorized(request, mutate=False):
     admin = service(request)
-    row = admin.state.session(request.cookies.get(COOKIE,''))
+    row = admin.state.session(request.cookies.get(COOKIE,''), admin.expected)
     if row is None:
         raise HTTPException(401,'Admin authentication required')
     if mutate and not secrets.compare_digest(row['csrf'],digest(request.headers.get('X-CSRF-Token',''))):
@@ -82,16 +89,69 @@ def pipeline_for(request, mode=None):
         raise HTTPException(404,'Unknown mode')
     return pipeline
 
+def profile_context(request, mode=None):
+    p = getattr(request.app.state, 'pipeline', None)
+    if p is None:
+        from types import SimpleNamespace
+        from copy import deepcopy
+        import config
+        from admin.profile_settings import apply_saved
+        settings = deepcopy(config.KNOWLEDGE_BASES)
+        apply_saved(service(request).state, settings, config.ADMIN_MODES)
+        from admin.embedding_migration import apply_migrations
+        apply_migrations(service(request).state, settings, config.ADMIN_MODES)
+        p = SimpleNamespace(knowledge_bases=settings, admin_modes=config.ADMIN_MODES)
+    if mode is not None and mode not in p.knowledge_bases:
+        raise HTTPException(404, 'Unknown mode')
+    return p
+
+@router.get('/status')
+def status(request: Request):
+    authorized(request)
+    ready = getattr(request.app.state, 'pipeline', None) is not None
+    return {'http':'ready', 'knowledge_base':'ready' if ready else getattr(request.app.state,'index_state','initializing'), 'error':getattr(request.app.state,'index_error',None), 'provider':'not_checked'}
+
 @router.post('/auth/login')
 def login(body: Login, request: Request, response: Response):
     admin = service(request)
-    pair, code = admin.state.login(body.password,admin.expected)
+    scope = request.client.host if request.client else "unknown"
+    pair, code = admin.state.login(body.password,admin.expected,scope)
     if not pair:
-        raise HTTPException(code,'Login rejected')
+        if code == 429:
+            wait = admin.state.retry_after(scope)
+            raise HTTPException(429, f'Login temporarily blocked; retry in {wait} seconds', headers={'Retry-After':str(wait)})
+        raise HTTPException(code,'Invalid password')
     token, csrf = pair
     response.set_cookie(COOKIE,token,httponly=True,secure=os.getenv('RAG_ADMIN_INSECURE_LOCAL')!='1',samesite='strict',max_age=28800,path='/admin/api')
     response.headers['Cache-Control'] = 'no-store'
     return {'csrf':csrf}
+
+class PasswordChange(BaseModel):
+    current: str = Field(min_length=1,max_length=1024)
+    new: str = Field(min_length=1,max_length=1024)
+
+@router.get('/auth/password-policy')
+def password_policy(request: Request):
+    admin = authorized(request)
+    return {'enabled': admin.credentials is not None, 'minimum': minimum()}
+
+@router.post('/auth/password')
+def change_password(body: PasswordChange, request: Request, response: Response):
+    admin = authorized(request, True)
+    if admin.credentials is None:
+        raise HTTPException(409, 'External credential store not configured')
+    try:
+        code = admin.credentials.change(body.current, body.new)
+    except ValueError:
+        raise HTTPException(422, 'Password length outside policy') from None
+    if code != 200:
+        raise HTTPException(code, 'Password change rejected')
+    with admin.state.db() as db:
+        db.execute('DELETE FROM sessions')
+        db.execute('INSERT INTO audit VALUES (?,?,?)', (time.time(), 'password_changed', 'admin'))
+    response.delete_cookie(COOKIE,path='/admin/api',httponly=True,secure=os.getenv('RAG_ADMIN_INSECURE_LOCAL')!='1',samesite='strict')
+    response.headers['Cache-Control'] = 'no-store'
+    return {'authenticated':False}
 
 @router.get('/auth/session')
 def session(request: Request):
@@ -110,8 +170,9 @@ def logout(request: Request,response: Response):
 @router.get('/collections')
 def collections(request: Request):
     authorized(request)
-    p = pipeline_for(request)
-    return [{'mode':m,'collection':s['collection'],'managed':m in p.admin_modes,'blocked':m in p.admin_gate.blocked} for m,s in p.knowledge_bases.items()]
+    p = profile_context(request)
+    gate = getattr(p, 'admin_gate', None)
+    return [{'mode':m,'collection':s['collection'],'managed':m in p.admin_modes,'blocked':gate is None or m in gate.blocked} for m,s in p.knowledge_bases.items()]
 
 @router.get('/documents')
 def documents(request: Request, mode: str):
