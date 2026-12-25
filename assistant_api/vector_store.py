@@ -14,7 +14,7 @@ from typing import List, Dict, Any
 import os
 import hashlib
 import uuid
-from providers.registry import create_client, registry, LazyClient
+from providers.registry import registry
 from dotenv import load_dotenv
 from pathlib import Path
 
@@ -73,7 +73,7 @@ class VectorStore:
             updated_metadata = {k: v for k, v in metadata.items() if k != 'hnsw:space'}
             updated_metadata['rag_embedding_identity'] = identity
             self.collection.modify(metadata=updated_metadata)
-        self.openai_client = LazyClient(10) if embedding_provider == 'openai' else None
+        self.openai_client = None  # Legacy injection hook.
     
     def _chunk_text(self, text: str) -> List[str]:
         """

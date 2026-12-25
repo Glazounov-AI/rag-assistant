@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from vector_store import embedding_tokens
 
 _generation_usage = ContextVar("generation_usage", default=None)
-from providers.registry import create_client, registry, LazyClient
+from providers.registry import registry
 
 from vector_store import VectorStore
 from cache import RAGCache
@@ -57,7 +57,7 @@ class RAGPipeline:
             from admin.state import State
             from admin.profile_settings import apply_saved
             apply_saved(State(DB_DIR / 'admin' / 'admin.db'), self.knowledge_bases, self.admin_modes)
-        self.openai_client = LazyClient(15) if any(p.get("generation_provider", "openai") == "openai" for p in config.KNOWLEDGE_BASES.values()) else None
+        self.openai_client = None  # Legacy injection hook; production uses registry-owned transports.
         
         if collection_name != self.knowledge_bases[self.default_mode]["collection"]:
             raise ValueError(
@@ -73,64 +73,62 @@ class RAGPipeline:
         # Инициализация векторных хранилищ
         print("Инициализация векторных хранилищ...")
 
-        self.vector_store = VectorStore(collection_name=collection_name, **self._embedding_settings(self.knowledge_bases[self.default_mode]))
-
-        self.vector_stores = {
-            self.default_mode: self.vector_store,
-        }
-
-        for mode, settings in self.knowledge_bases.items():
-            if mode == self.default_mode:
-                continue
-
-            self.vector_stores[mode] = VectorStore(
-                collection_name=settings["collection"], **self._embedding_settings(settings)
-            )
-
         from admin.coordinator import Coordinator
         from admin.sync import synchronize
         self.admin_gate = Coordinator()
-        self.admin_modes = config.ADMIN_MODES
-        if os.getenv('RAG_ADMIN_ENABLED') == '1':
-            self.object_registry = None
-            for mode, settings in self.knowledge_bases.items():
-                validate_catalog(settings)
-                if settings.get("catalog") and self.object_registry is None:
-                    self.object_registry = ObjectRegistry(DB_DIR / "objects" / "registry.db")
+        self.vector_stores = {}
+        self.profile_errors = {}
+        self.object_registry = None
+        self._managed_startup = os.getenv('RAG_ADMIN_ENABLED') == '1'
+        self._startup_state = None
+        if self._managed_startup:
             from admin.state import State
-            from admin.recovery import pending_snapshots, replay_pending_sources
-            state = State(DB_DIR / 'admin' / 'admin.db')
-            replay_pending_sources(state,config.ADMIN_ROOT,self.knowledge_bases,self.admin_modes)
-            pending = pending_snapshots(state, config.ADMIN_ROOT, self.admin_modes)
-            for mode, settings in self.knowledge_bases.items():
-                if mode in pending:
-                    job, snapshot = pending[mode]
-                    synchronize(self.vector_stores[mode], self.object_registry, mode, settings, snapshot)
-                print(f"Startup synchronization: {mode}")
-                synchronize(self.vector_stores[mode], self.object_registry, mode, settings)
-                if mode in pending:
-                    state.update(job, 'interrupted', 'startup_reconciled')
-
-        else:
-            for mode, settings in self.knowledge_bases.items():
-                kb_dir = settings["data_dir"]
-                print(f"Синхронизация KB {mode}: {kb_dir}")
-                updated = self.vector_stores[mode].sync_data_directory(kb_dir)
-                print(f"KB {mode}: обновлено документов — {updated}")
-
-            self.object_registry = None
-            for mode, settings in self.knowledge_bases.items():
-                validate_catalog(settings)
-                if settings.get("catalog"):
-                    if self.object_registry is None:
-                        self.object_registry = ObjectRegistry(DB_DIR / "objects" / "registry.db")
-                    self.object_registry.sync(mode, settings["data_dir"], settings["catalog"])
+            self._startup_state = State(DB_DIR / 'admin' / 'admin.db')
+        for mode in self.knowledge_bases:
+            self.initialize_profile(mode)
+        self.vector_store = self.vector_stores.get(self.default_mode)
 
         print("Инициализация кеша...")
         self.cache = RAGCache(db_path=cache_db_path or config.CACHE_DB_PATH)
         
         print("RAG Pipeline инициализирован (API mode)")
     
+    def initialize_profile(self, mode):
+        from admin.sync import synchronize
+        from providers import ProviderStatus
+        settings = self.knowledge_bases[mode]
+        try:
+            with self.admin_gate.write(mode):
+                validate_catalog(settings)
+                if settings.get('catalog') and self.object_registry is None:
+                    self.object_registry = ObjectRegistry(DB_DIR / 'objects' / 'registry.db')
+                pending = {}
+                if self._managed_startup:
+                    from admin.recovery import pending_snapshots, replay_pending_sources
+                    pending = pending_snapshots(self._startup_state, config.ADMIN_ROOT, self.admin_modes, mode=mode)
+                    replay_pending_sources(self._startup_state, config.ADMIN_ROOT, self.knowledge_bases, self.admin_modes, mode=mode)
+                store = VectorStore(collection_name=settings['collection'], **self._embedding_settings(settings))
+                if self._managed_startup:
+                    if mode in pending:
+                        job, snapshot = pending[mode]
+                        synchronize(store, self.object_registry, mode, settings, snapshot)
+                    synchronize(store, self.object_registry, mode, settings)
+                    if mode in pending:
+                        self._startup_state.update(job, 'interrupted', 'startup_reconciled')
+                    with self._startup_state.db() as db:
+                        db.execute("UPDATE jobs SET status='interrupted',phase='startup_reconciled',updated=? WHERE mode=? AND status IN ('queued','running')", (time.time(), mode))
+                else:
+                    store.sync_data_directory(settings['data_dir'])
+                    if settings.get('catalog'):
+                        self.object_registry.sync(mode, settings['data_dir'], settings['catalog'])
+                self.vector_stores[mode] = store
+                if mode == self.default_mode:
+                    self.vector_store = store
+                self.profile_errors.pop(mode, None)
+        except Exception as exc:
+            self.profile_errors[mode] = type(exc).__name__ + (f' HTTP {exc.status_code}' if isinstance(exc, ProviderStatus) else '')
+            print('Profile initialization failed:', mode, self.profile_errors[mode])
+
     @staticmethod
     def _embedding_settings(settings):
         return dict(embedding_provider=settings.get("embedding_provider", "openai"), embedding_model=settings.get("embedding_model", config.EMBEDDING_MODEL))

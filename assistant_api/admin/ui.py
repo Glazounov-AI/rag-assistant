@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
-from admin.router import service, authorized, pipeline_for, profile_context
+from admin.router import service, authorized, pipeline_for, profile_context, source_context, source_blocked, provider_degraded
 
 router = APIRouter()
 WEB = Path(__file__).parent / 'web'
@@ -24,7 +24,9 @@ def asset(name: str, request: Request):
     return FileResponse(WEB/name, headers=HEADERS)
 
 def source(request, mode, name, mutate=False):
-    p = pipeline_for(request, mode)
+    p = source_context(request, mode)
+    if mode in getattr(p,'profile_errors',{}) and not provider_degraded(p,mode):
+        raise HTTPException(503,'Knowledge base not ready')
     if mutate and mode not in p.admin_modes: raise HTTPException(403,'Read-only source')
     if not re.fullmatch(r'[\w][\w .-]{0,180}\.(?:md|txt|markdown)',name,re.I) or '..' in name:
         raise HTTPException(422,'Invalid filename')
@@ -58,9 +60,9 @@ def get_source(request: Request, mode: str, name: str):
 def change(request, body, delete=False):
     admin=authorized(request,True)
     p,path=source(request,body.mode,body.name,True)
-    with admin.state.db() as db:
+    with p.admin_gate.condition, admin.state.db() as db:
         db.execute('BEGIN IMMEDIATE')
-        if body.mode in p.admin_gate.blocked or db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') OR phase IN ('recovery_required','restore_required')").fetchone():
+        if source_blocked(p,body.mode,db):
             raise HTTPException(409,'Synchronization or recovery pending')
         actual=read(path)['revision'] if path.exists() else None
         if actual != body.revision: raise HTTPException(409,'Document changed; reload')
@@ -112,7 +114,7 @@ def profile_view(admin,p,mode):
 @router.get('/admin/api/ui/profile')
 def profile(request:Request,mode:str):
     admin=authorized(request); p=profile_context(request,mode)
-    return {**profile_view(admin,p,mode), 'runtime_ready':getattr(request.app.state,'pipeline',None) is not None}
+    return {**profile_view(admin,p,mode), 'runtime_ready':getattr(request.app.state,'pipeline',None) is not None and mode not in getattr(p,'profile_errors',{})}
 @router.put('/admin/api/ui/profile')
 def edit_profile(body:ProfileEdit,request:Request):
     admin=authorized(request,True); p=profile_context(request,body.mode)
@@ -168,17 +170,36 @@ def provider_test(body: ProviderProbe, request: Request):
         raise HTTPException(422,'Invalid provider or capability')
     if not _probe_lock.acquire(blocking=False): raise HTTPException(429,'Probe already running')
     try:
-        from providers.registry import registry, create_client
-        from contextlib import nullcontext
-        with (create_client(timeout=10) if body.provider=='openai' else nullcontext(None)) as client:
-            if body.capability=='generation':
-                result=registry.generation(body.provider,client=client).complete(model=body.model,messages=[{'role':'system','content':'Reply OK.'},{'role':'user','content':'OK'}],temperature=0,max_tokens=16,timeout=10)
-                if not result.content: raise ValueError('Empty result')
-            else:
-                result=registry.embedding(body.provider,client=client).embed(text='RAG provider connectivity test',model=body.model,timeout=10)
-                if not result.vector: raise ValueError('Empty vector')
+        from providers.registry import registry
+        if body.capability=='generation':
+            result=registry.generation(body.provider).complete(model=body.model,messages=[{'role':'system','content':'Reply OK.'},{'role':'user','content':'OK'}],temperature=0,max_tokens=16,timeout=10)
+            if not result.content: raise ValueError('Empty result')
+        else:
+            result=registry.embedding(body.provider).embed(text='RAG provider connectivity test',model=body.model,timeout=10)
+            if not result.vector: raise ValueError('Empty vector')
         return {'ok':True}
     except Exception:
         raise HTTPException(502,'Provider probe failed; check credentials, model, TLS and network') from None
+    finally:
+        _probe_lock.release()
+
+
+class ProviderModels(BaseModel):
+    mode: str
+    provider: str
+
+@router.post('/admin/api/ui/provider-models')
+def provider_models(body: ProviderModels, request: Request):
+    authorized(request, True)
+    p = profile_context(request, body.mode)
+    if body.mode not in p.admin_modes: raise HTTPException(403, 'Read-only profile')
+    if body.provider not in ('openai', 'gigachat'): raise HTTPException(422, 'Invalid provider')
+    if not _probe_lock.acquire(blocking=False): raise HTTPException(429, 'Probe already running')
+    try:
+        from providers.model_catalog import list_models
+        return {'models': list_models(body.provider)}
+    except Exception as exc:
+        from providers.model_catalog import safe_error
+        raise HTTPException(502, safe_error(exc)) from None
     finally:
         _probe_lock.release()

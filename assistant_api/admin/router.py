@@ -87,6 +87,8 @@ def pipeline_for(request, mode=None):
         raise HTTPException(503,'Knowledge base not ready')
     if mode is not None and mode not in pipeline.knowledge_bases:
         raise HTTPException(404,'Unknown mode')
+    if mode in getattr(pipeline, "profile_errors", {}):
+        raise HTTPException(503, "Knowledge base not ready")
     return pipeline
 
 def profile_context(request, mode=None):
@@ -108,8 +110,9 @@ def profile_context(request, mode=None):
 @router.get('/status')
 def status(request: Request):
     authorized(request)
-    ready = getattr(request.app.state, 'pipeline', None) is not None
-    return {'http':'ready', 'knowledge_base':'ready' if ready else getattr(request.app.state,'index_state','initializing'), 'error':getattr(request.app.state,'index_error',None), 'provider':'not_checked'}
+    p = getattr(request.app.state, 'pipeline', None)
+    errors = getattr(p, 'profile_errors', {})
+    return {'http':'ready', 'knowledge_base':('degraded' if errors else 'ready') if p is not None else getattr(request.app.state,'index_state','initializing'), 'error':getattr(request.app.state,'index_error',None), 'provider':'not_checked', 'profiles':{m: {'status':'unavailable' if m in errors else 'ready', 'error':errors.get(m)} for m in getattr(p,'knowledge_bases',{})}}
 
 @router.post('/auth/login')
 def login(body: Login, request: Request, response: Response):
@@ -167,16 +170,52 @@ def logout(request: Request,response: Response):
     response.headers['Cache-Control'] = 'no-store'
     return {'authenticated':False}
 
+def provider_degraded(p, mode):
+    error = getattr(p, 'profile_errors', {}).get(mode, '')
+    return error in ('ProviderUnavailable', 'TimeoutError') or error.startswith('ProviderStatus HTTP ')
+
+
+def source_blocked(p, mode, db):
+    gate = getattr(p, 'admin_gate', None)
+    return (gate is None or mode in gate.writers
+            or (mode in gate.blocked and not provider_degraded(p, mode))
+            or bool(db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') OR phase IN ('recovery_required','restore_required','restore_sources','index')").fetchone()))
+
+
+def source_context(request, mode):
+    p = getattr(request.app.state, 'pipeline', None)
+    if p is None or not getattr(p, 'admin_gate', None):
+        raise HTTPException(503, 'Knowledge base initializing')
+    if mode not in p.knowledge_bases:
+        raise HTTPException(404, 'Unknown mode')
+    return p
+
+
+def source_inventory(p, mode):
+    root = Path(p.knowledge_bases[mode]['data_dir'])
+    if root.is_symlink() or not root.is_dir():
+        raise HTTPException(503, 'Source directory unavailable')
+    return {f.name: 'unverified' for f in sorted(root.iterdir())
+            if f.is_file() and not f.is_symlink() and f.suffix.lower() in {'.md','.txt','.markdown'}}
+
+
 @router.get('/collections')
 def collections(request: Request):
-    authorized(request)
+    admin = authorized(request)
     p = profile_context(request)
     gate = getattr(p, 'admin_gate', None)
-    return [{'mode':m,'collection':s['collection'],'managed':m in p.admin_modes,'blocked':gate is None or m in gate.blocked} for m,s in p.knowledge_bases.items()]
+    with admin.state.db() as db:
+        return [{'mode':m,'collection':s['collection'],'managed':m in p.admin_modes,'blocked':gate is None or m in gate.blocked or m in getattr(p,'profile_errors',{}),'source_blocked':source_blocked(p,m,db)} for m,s in p.knowledge_bases.items()]
 
 @router.get('/documents')
 def documents(request: Request, mode: str):
-    authorized(request)
+    admin = authorized(request)
+    p = source_context(request,mode)
+    if provider_degraded(p,mode):
+        with p.admin_gate.condition, admin.state.db() as db:
+            if source_blocked(p,mode,db):
+                raise HTTPException(503,'Synchronization or recovery pending')
+            return source_inventory(p,mode)
     p = pipeline_for(request,mode)
     try:
         with p.admin_gate.read(mode):

@@ -124,11 +124,18 @@ async def lifespan(app: FastAPI):
         while not stopping.is_set():
             try:
                 pipeline = await asyncio.to_thread(RAGPipeline)
-                if app.state.admin is not None:
-                    app.state.admin.recover()
                 app.state.pipeline = pipeline
-                app.state.index_state = "ready"
+                app.state.index_state = "degraded" if pipeline.profile_errors else "ready"
                 app.state.index_error = None
+                while pipeline.profile_errors and not stopping.is_set():
+                    try:
+                        await asyncio.wait_for(stopping.wait(), timeout=30)
+                    except TimeoutError:
+                        for mode in list(pipeline.profile_errors):
+                            if stopping.is_set():
+                                break
+                            await asyncio.to_thread(pipeline.initialize_profile, mode)
+                        app.state.index_state = "degraded" if pipeline.profile_errors else "ready"
                 return
             except Exception as exc:
                 app.state.index_state = "unavailable"
@@ -162,6 +169,8 @@ async def lifespan(app: FastAPI):
         await task
         if app.state.admin is not None:
             await asyncio.to_thread(app.state.admin.executor.shutdown, wait=True)
+        from providers.transport import pool
+        pool.close()
         owner.close()
 
 
@@ -199,8 +208,11 @@ async def safe_validation(request, exc):
 
 
 @app.get("/health/ready")
-def readiness():
-    if getattr(app.state, "pipeline", None) is None:
+def readiness(mode: str | None = None):
+    pipeline = getattr(app.state, "pipeline", None)
+    if mode is not None and mode not in KNOWLEDGE_BASES:
+        raise HTTPException(404, "Unknown mode")
+    if pipeline is None or (mode in getattr(pipeline, 'profile_errors', {}) if mode is not None else bool(getattr(pipeline, 'profile_errors', {}))):
         raise HTTPException(503, "Knowledge base not ready")
     return {"status": "ready"}
 
@@ -224,7 +236,7 @@ def query(request: QueryRequest, http_request: Request):
             )
 
     pipeline: RAGPipeline = app.state.pipeline
-    if pipeline is None:
+    if pipeline is None or request.mode in getattr(pipeline, "profile_errors", {}):
         raise HTTPException(503, "Knowledge base not ready")
     logger: QueryLogger | None = app.state.logger
 
@@ -370,7 +382,7 @@ def retrieve_endpoint(request: RetrieveRequest, http_request: Request):
     )):
         raise HTTPException(403, 'Retrieval access denied')
     pipeline = app.state.pipeline
-    if pipeline is None:
+    if pipeline is None or request.mode in getattr(pipeline, 'profile_errors', {}):
         raise HTTPException(503, 'Knowledge base not ready')
     limiter = app.state.rate_limiter
     if limiter is not None and not limiter.check(

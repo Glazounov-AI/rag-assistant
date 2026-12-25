@@ -5,3 +5,5 @@
 #confirmDialog{border:1px solid #aebdcb;border-radius:10px;padding:24px;width:min(520px,calc(100% - 32px));color:#182b40;background:white;box-shadow:0 12px 40px #182b4033}#confirmDialog::backdrop{background:#182b4077}#confirmTitle{margin:0 0 16px;font-size:21px}#confirmBody{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}.confirmActions{display:flex;justify-content:flex-end;gap:8px;padding:0;margin:20px 0 0}#confirmNo{background:#eaf0f6;color:#182b40}#confirmYes.danger{background:#a12727}
 
 #security{margin-top:24px;border-top:1px solid #dce4ec;padding-top:14px}#security summary{cursor:pointer;font-weight:600}#passwordMessage.error{color:#a12727}#passwordMessage.notice{color:#176345}#passwordMessage:empty{display:none}
+
+.workBlock{border:1px solid #dce4ec;border-radius:6px;padding:12px;margin:12px 0}.workBlock>summary{cursor:pointer;font-weight:600}#modelStatus{overflow-wrap:anywhere}

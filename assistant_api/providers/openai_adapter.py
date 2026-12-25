@@ -24,8 +24,13 @@ def create_client(*, timeout):
     return OpenAI(timeout=timeout, max_retries=0)
 
 
+def _shared_client():
+    from .transport import pool
+    return pool.get('openai', lambda: create_client(timeout=15))
+
+
 class OpenAIGeneration:
-    def __init__(self, client):
+    def __init__(self, client=None):
         self.client = client
 
     @normalize_errors
@@ -34,13 +39,14 @@ class OpenAIGeneration:
         if isinstance(self.client, LazyClient):
             with self.client.operation() as client:
                 return OpenAIGeneration(client).complete(model=model, messages=messages, temperature=temperature, max_tokens=max_tokens, timeout=timeout, schema=schema, schema_name=schema_name)
+        client = self.client if self.client is not None else _shared_client()
         args = dict(model=model, messages=messages, temperature=temperature, timeout=timeout)
         if schema is None:
             args['max_tokens'] = max_tokens
         else:
             args['max_completion_tokens'] = max_tokens
             args['response_format'] = {'type': 'json_schema', 'json_schema': {'name': schema_name, 'strict': True, 'schema': schema}}
-        response = self.client.chat.completions.create(**args)
+        response = client.chat.completions.create(**args)
         choice = response.choices[0]
         usage = getattr(response, 'usage', None)
         return Completion(choice.message.content, getattr(response, 'model', model),
@@ -49,7 +55,7 @@ class OpenAIGeneration:
 
 
 class OpenAIEmbedding:
-    def __init__(self, client):
+    def __init__(self, client=None):
         self.client = client
 
     @normalize_errors
@@ -58,7 +64,8 @@ class OpenAIEmbedding:
         if isinstance(self.client, LazyClient):
             with self.client.operation() as client:
                 return OpenAIEmbedding(client).embed(text=text, model=model, timeout=timeout)
-        response = self.client.embeddings.create(input=text, model=model, timeout=timeout)
+        client = self.client if self.client is not None else _shared_client()
+        response = client.embeddings.create(input=text, model=model, timeout=timeout)
         return Embedding(response.data[0].embedding, getattr(getattr(response, 'usage', None), 'total_tokens', None))
 
 
