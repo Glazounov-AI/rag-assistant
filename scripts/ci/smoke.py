@@ -85,7 +85,7 @@ def setup():
     import hashlib
     p = Path('/tmp/ci-clients.json')
     p.write_text(json.dumps([{'id': 'ci', 'sha256': hashlib.sha256(KEY.encode()).hexdigest(), 'query': ['support', 'portfolio'], 'retrieve': ['support'], 'generate': []}]))
-    os.environ.update(OPENAI_API_KEY='ci-fake-not-a-secret', OPENAI_BASE_URL='http://127.0.0.1:9993/v1', RAG_DB_DIR='/data/db', RAG_CLIENTS_FILE=str(p), RAG_RATE_LIMIT_ENABLED='false', ANONYMIZED_TELEMETRY='False')
+    os.environ.update(OPENAI_API_KEY='ci-fake-not-a-secret', OPENAI_BASE_URL='http://127.0.0.1:9993/v1', RAG_DB_DIR='/data/db', RAG_CLIENTS_FILE=str(p), RAG_API_AUTH_ENABLED='true', RAG_RATE_LIMIT_ENABLED='false', ANONYMIZED_TELEMETRY='False')
     server = ThreadingHTTPServer(('127.0.0.1', 9993), Provider)
     Thread(target=server.serve_forever, daemon=True).start()
 

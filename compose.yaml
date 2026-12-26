@@ -13,8 +13,18 @@ services:
       - "127.0.0.1:9991:9991"
     volumes:
       - app-data:/data
-      - ${RAG_PACKAGES_HOST_DIR:-./packages}:/packages:ro
-      - ${RAG_CLIENTS_HOST_FILE:?Set RAG_CLIENTS_HOST_FILE}:/run/config/clients.json:ro
+      - type: bind
+        source: ${RAG_PACKAGES_HOST_DIR:-./packages}
+        target: /packages
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RAG_CLIENTS_HOST_FILE:?Set RAG_CLIENTS_HOST_FILE}
+        target: /run/config/clients.json
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       - shared
     healthcheck:

@@ -176,6 +176,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="RAG Assistant API",
+    version="1.4.0",
     lifespan=lifespan,
 )
 

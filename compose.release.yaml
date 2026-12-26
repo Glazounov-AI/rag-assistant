@@ -1,0 +1,7 @@
+# Explicit opt-in override; never applied by default.
+services:
+  rag-assistant:
+    image: ${RELEASE_IMAGE:?Set RELEASE_IMAGE in release.env}
+    env_file: !override
+      - ${RUNTIME_ENV_FILE:?Set RUNTIME_ENV_FILE}
+      - ${SECRETS_ENV_FILE:?Set SECRETS_ENV_FILE}

@@ -1,3 +1,4 @@
 FROM project-ci:runtime
 USER root
-RUN pip install --no-cache-dir "pytest>=8,<10" "httpx" "requests"
+COPY requirements-test.txt /tmp/requirements-test.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-test.txt && pip check
