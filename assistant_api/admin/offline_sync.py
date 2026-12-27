@@ -47,6 +47,9 @@ def run(mode,backup,*,mirror=False,recover=False):
         store=VectorStore(entry["collection"],embedding_provider=entry.get("embedding_provider","openai"),embedding_model=entry.get("embedding_model","text-embedding-3-small"))
         registry=ObjectRegistry(DB_DIR/"objects"/"registry.db") if entry.get("catalog") else None
         jobs=state.rows("SELECT * FROM jobs WHERE status IN ('queued','running') OR phase IN ('recovery_required','restore_required','restore_sources','index')")
+        with state.db() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='batch_groups'").fetchone() and db.execute("SELECT 1 FROM batch_groups WHERE phase IN ('queued','batch_writing','recovery_required')").fetchone():
+                raise RuntimeError("Pending batch: use admin.batch_recovery")
         if recover:
             if not jobs or any(j["mode"]!=mode for j in jobs) or len(jobs)!=1:
                 raise RuntimeError("Expected exactly one pending job for the selected mode")

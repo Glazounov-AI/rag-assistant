@@ -40,31 +40,39 @@ def validate_catalog(settings):
             raise ValueError("Invalid filter aliases")
 
 
+def read_object(content, catalog, name):
+    """Parse the existing optional object header; no header is a normal document."""
+    content=content.removeprefix("\ufeff")
+    if not content.startswith("<!-- object\n"):
+        return None
+    header, sep, _ = content[len("<!-- object\n"):].partition("\n-->")
+    if not sep:
+        raise ValueError(f"Unclosed object header: {name}")
+    obj=json.loads(header)
+    if not isinstance(obj,dict) or not all(isinstance(obj.get(k),str) and obj[k].strip() for k in ("object_id","object_type","title","summary")):
+        raise ValueError(f"Invalid object: {name}")
+    if obj["object_type"] != catalog["object_type"]:
+        return None
+    for field in catalog.get("filter_fields",[]):
+        v=obj.get(field)
+        if not (isinstance(v,str) or isinstance(v,list) and all(isinstance(x,str) for x in v)):
+            raise ValueError(f"Invalid filter field {field}: {name}")
+    return obj
+
+
 def read_objects(directory, catalog):
-    objects = []
-    ids = set()
+    objects=[]
+    ids=set()
     for path in sorted(Path(directory).iterdir()):
-        if not path.is_file() or path.suffix.lower() not in {".md", ".markdown", ".txt"}:
+        if not path.is_file() or path.suffix.lower() not in {".md",".markdown",".txt"}:
             continue
-        content = path.read_text(encoding="utf-8-sig")
-        if not content.startswith("<!-- object\n"):
-            continue
-        header, sep, _ = content[len("<!-- object\n"):].partition("\n-->")
-        if not sep:
-            raise ValueError(f"Unclosed object header: {path.name}")
-        obj = json.loads(header)
-        if not isinstance(obj, dict) or not all(isinstance(obj.get(k), str) and obj[k].strip() for k in ("object_id", "object_type", "title", "summary")):
-            raise ValueError(f"Invalid object: {path.name}")
-        if obj["object_type"] != catalog["object_type"]:
+        obj=read_object(path.read_text(encoding="utf-8-sig"),catalog,path.name)
+        if obj is None:
             continue
         if obj["object_id"] in ids:
             raise ValueError("Duplicate object ID")
-        for field in catalog.get("filter_fields", []):
-            v = obj.get(field)
-            if not (isinstance(v, str) or isinstance(v, list) and all(isinstance(x, str) for x in v)):
-                raise ValueError(f"Invalid filter field {field}: {path.name}")
         ids.add(obj["object_id"])
-        objects.append((obj, path.name))
+        objects.append((obj,path.name))
     if not objects:
         raise ValueError("Empty structured catalog")
     return objects
@@ -79,6 +87,12 @@ class ObjectRegistry:
 
     def sync(self, mode, directory, catalog):
         rows = read_objects(directory, catalog)
+        self.replace(mode,rows)
+
+    def replace(self,mode,rows):
+        ids=[o["object_id"] for o,_ in rows]
+        if len(set(ids))!=len(ids):
+            raise ValueError("Duplicate object ID")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM objects WHERE mode=?", (mode,))
             db.executemany("INSERT INTO objects VALUES (?,?,?,?)", [(mode, o["object_id"], json.dumps(o, ensure_ascii=False), s) for o,s in rows])

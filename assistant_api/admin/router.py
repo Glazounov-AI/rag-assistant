@@ -35,6 +35,8 @@ class Admin:
             raise ValueError('Invalid admin password hash')
         self.state = State(DB_DIR / 'admin' / 'admin.db')
         self.executor = ThreadPoolExecutor(max_workers=1)
+        from admin.batch_jobs import Manager
+        self.batch = Manager()
         self.root = Path(os.getenv('RAG_ADMIN_ROOT', str(DB_DIR.parent / 'rag')))
         self.lock = ProcessLock(DB_DIR / 'admin' / 'owner.lock')
 

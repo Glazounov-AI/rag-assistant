@@ -310,7 +310,7 @@ class VectorStore:
 
         return hashlib.sha256(signature.encode("utf-8")).hexdigest()
 
-    def sync_data_directory(self, data_dir: str | Path, *, allow_empty=False) -> int:
+    def sync_data_directory(self, data_dir: str | Path, *, allow_empty=False, delete_missing=True) -> int:
         """Индексирует новые и изменённые документы базы знаний."""
 
         data_dir = Path(data_dir)
@@ -449,6 +449,9 @@ class VectorStore:
 
             updated += 1
             print(f"Обновлён документ базы знаний: {source}")
+
+        if not delete_missing:
+            return updated
 
         # Удаляем документы, которых больше нет в исходном каталоге.
         current_sources = {
