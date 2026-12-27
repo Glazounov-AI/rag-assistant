@@ -118,7 +118,7 @@ def install(archive, directory):
         # Validate against installed profiles and reserved built-in modes/collections.
         from profiles import load_profiles
         from generation_profiles import load_generation_profiles
-        current = retrieval(directory, {'support': {'collection':'api_rag_collection'}, 'portfolio': {'collection':'portfolio_kb'}})
+        current = retrieval(directory, {'default': {'collection':'default'}})
         gen = generation(directory, {})
         if m['retrieval_profiles'] is not None:
             load_profiles(root / m['retrieval_profiles'], current)

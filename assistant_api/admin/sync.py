@@ -28,12 +28,12 @@ def preview(store, directory):
     return result
 
 
-def synchronize(store, registry, mode, settings, directory=None):
+def synchronize(store, registry, mode, settings, directory=None, *, allow_empty=False):
     directory = directory or settings['data_dir']
     catalog = settings.get('catalog')
     if catalog:
         read_objects(directory, catalog)
-    updated = store.sync_data_directory(directory)
+    updated = store.sync_data_directory(directory, allow_empty=True) if allow_empty else store.sync_data_directory(directory)
     if catalog:
         registry.sync(mode, directory, catalog)
     if any(v != 'current' for v in preview(store, directory).values()):

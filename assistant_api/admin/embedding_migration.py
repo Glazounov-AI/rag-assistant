@@ -10,7 +10,7 @@ def apply_migrations(state, settings, managed):
     with state.db() as db:
         db.execute('CREATE TABLE IF NOT EXISTS embedding_migrations(mode TEXT PRIMARY KEY, payload TEXT NOT NULL)')
         for row in db.execute('SELECT * FROM embedding_migrations'):
-            if row['mode'] not in managed or row['mode'] not in settings:
+            if row['mode'] == 'default' or row['mode'] not in managed or row['mode'] not in settings:
                 raise ValueError('Unknown migrated mode')
             settings[row['mode']].update(json.loads(row['payload']))
 
@@ -68,6 +68,8 @@ def migrate(mode, provider, model, backup_path):
     from copy import deepcopy
     if os.getenv('RAG_ADMIN_ENABLED') != '1' or mode not in config.ADMIN_MODES:
         raise ValueError('Managed mode required')
+    if mode == 'default':
+        raise ValueError('System collection cannot be remapped')
     if provider not in ('openai','gigachat') or not model or len(model)>128:
         raise ValueError('Invalid provider/model')
     root = DB_DIR.parent.resolve()
@@ -93,7 +95,7 @@ def migrate(mode, provider, model, backup_path):
         from providers.registry import registry
         # Fail before creating a collection if the target entitlement is absent.
         registry.embedding(provider).embed(text='Embedding availability check', model=model, timeout=10)
-        store = VectorStore(collection_name=name, embedding_provider=provider, embedding_model=model)
+        store = VectorStore.create(collection_name=name, embedding_provider=provider, embedding_model=model)
         try:
             store.sync_data_directory(entry['data_dir'])
             verify_index(store, entry['data_dir'], probe=True)

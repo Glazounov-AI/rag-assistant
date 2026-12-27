@@ -16,3 +16,5 @@
 **/clients.json
 **/users.json
 assistant_api/evaluate_ragas.py
+
+assistant_api/data/

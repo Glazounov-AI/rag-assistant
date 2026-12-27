@@ -21,6 +21,9 @@ def normalize_errors(fn):
 @normalize_errors
 def create_client(*, timeout):
     from openai import OpenAI
+    import os
+    if not os.getenv("OPENAI_API_KEY"):
+        raise ProviderUnavailable("Missing OpenAI credentials")
     return OpenAI(timeout=timeout, max_retries=0)
 
 

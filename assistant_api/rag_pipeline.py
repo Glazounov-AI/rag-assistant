@@ -48,6 +48,8 @@ class RAGPipeline:
         self.model = model
         data_dir = str(data_dir or config.DATA_DIR)
 
+        from bootstrap import ensure_clean
+        ensure_clean()
         # Настройки режимов и коллекций
         self.default_mode = config.DEFAULT_MODE
         from copy import deepcopy
@@ -79,7 +81,7 @@ class RAGPipeline:
         self.vector_stores = {}
         self.profile_errors = {}
         self.object_registry = None
-        self._managed_startup = os.getenv('RAG_ADMIN_ENABLED') == '1'
+        self._managed_startup = os.getenv('RAG_ADMIN_ENABLED') == '1' or (DB_DIR/'admin'/'admin.db').is_file()
         self._startup_state = None
         if self._managed_startup:
             from admin.state import State
@@ -102,25 +104,13 @@ class RAGPipeline:
                 validate_catalog(settings)
                 if settings.get('catalog') and self.object_registry is None:
                     self.object_registry = ObjectRegistry(DB_DIR / 'objects' / 'registry.db')
-                pending = {}
-                if self._managed_startup:
-                    from admin.recovery import pending_snapshots, replay_pending_sources
-                    pending = pending_snapshots(self._startup_state, config.ADMIN_ROOT, self.admin_modes, mode=mode)
-                    replay_pending_sources(self._startup_state, config.ADMIN_ROOT, self.knowledge_bases, self.admin_modes, mode=mode)
+                if self._managed_startup and self._startup_state.rows(
+                    "SELECT 1 FROM jobs WHERE mode=? AND (status IN ('queued','running') OR phase IN ('recovery_required','restore_required','restore_sources','index'))",(mode,)
+                ):
+                    raise RuntimeError("Explicit recovery required")
+                if not __import__("pathlib").Path(settings["data_dir"]).is_dir():
+                    raise RuntimeError("Source directory unavailable")
                 store = VectorStore(collection_name=settings['collection'], **self._embedding_settings(settings))
-                if self._managed_startup:
-                    if mode in pending:
-                        job, snapshot = pending[mode]
-                        synchronize(store, self.object_registry, mode, settings, snapshot)
-                    synchronize(store, self.object_registry, mode, settings)
-                    if mode in pending:
-                        self._startup_state.update(job, 'interrupted', 'startup_reconciled')
-                    with self._startup_state.db() as db:
-                        db.execute("UPDATE jobs SET status='interrupted',phase='startup_reconciled',updated=? WHERE mode=? AND status IN ('queued','running')", (time.time(), mode))
-                else:
-                    store.sync_data_directory(settings['data_dir'])
-                    if settings.get('catalog'):
-                        self.object_registry.sync(mode, settings['data_dir'], settings['catalog'])
                 self.vector_stores[mode] = store
                 if mode == self.default_mode:
                     self.vector_store = store
@@ -241,6 +231,11 @@ class RAGPipeline:
         vector_store = self.vector_stores[mode]
 
         settings = self.knowledge_bases[mode]
+        if vector_store.collection.count() == 0:
+            return {"query":user_query,"answer":"В базе знаний нет информации для ответа.",
+                    "from_cache":False,"context_docs":[],"model":"local-no-context",
+                    "retrieved_sources":[],"strategy":"exact" if exact_sources else "targeted" if sources is not None else "semantic",
+                    "usage":{"input_tokens":0,"output_tokens":0,"embedding_tokens":0}}
         if sources is None and settings.get("catalog"):
             strategy, args = route(user_query, settings["catalog"])
             if strategy != "semantic":
@@ -286,8 +281,8 @@ class RAGPipeline:
                 embedding_tokens.set(0)
             else:
                 context_docs = vector_store.search(user_query, top_k=settings.get("top_k", config.TOP_K), **({"sources": sources} if sources is not None else {}))
-        if sources is not None and not context_docs:
-            return {"query": user_query, "answer": "В указанных источниках информация не найдена.", "from_cache": False, "model": "local-no-context", "retrieved_sources": [], "strategy": "exact" if exact_sources else "targeted", "usage": {"input_tokens": 0, "output_tokens": 0, "embedding_tokens": embedding_tokens.get() or 0}}
+        if not context_docs:
+            return {"query": user_query, "answer": "В базе знаний не найдена информация для ответа.", "from_cache": False, "model": "local-no-context", "retrieved_sources": [], "strategy": "exact" if exact_sources else "targeted" if sources is not None else "semantic", "usage": {"input_tokens": 0, "output_tokens": 0, "embedding_tokens": embedding_tokens.get() or 0}}
         print(f"[+] Найдено {len(context_docs)} релевантных документов")
         
         # Шаг 3: Формирование промпта

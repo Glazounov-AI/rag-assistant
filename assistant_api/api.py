@@ -14,7 +14,7 @@ import json
 from generation import generate, serialize_input
 from generation_models import GenerationRequest, GenerationResponse
 from generation_profiles import load_generation_profiles
-from config import GENERATION_PROFILES_DIR, GENERATION_ACCESS_KEY, RAG_PACKAGES_DIR
+from config import GENERATION_PROFILES, GENERATION_ACCESS_KEY
 from integration_packages import generation
 from providers import ProviderUnavailable, ProviderStatus
 import asyncio
@@ -103,70 +103,77 @@ async def lifespan(app: FastAPI):
     """Однократная инициализация RAG pipeline и логгера при старте."""
     print("🚀 Инициализация HTTP API...")
 
-    credential_path = os.getenv("RAG_CLIENTS_FILE", "")
-    if API_AUTH_ENABLED and not API_ACCESS_KEY and not credential_path:
-        raise RuntimeError(
-            "RAG_API_ACCESS_KEY must be configured when API authentication is enabled"
-        )
+    from admin.process_lock import ProcessLock
+    from paths import DB_DIR
+    owner = ProcessLock(DB_DIR / "admin" / "owner.lock")
+    owner.acquire()
+    task = None
+    app.state.admin = None
+    try:
+        # A concurrent offline bootstrap may have completed after module import.
+        from universal import load
+        from config import CATALOG
+        if load() != CATALOG:
+            raise RuntimeError("Configuration changed; restart API")
+        credential_path = os.getenv("RAG_CLIENTS_FILE", "")
+        if API_AUTH_ENABLED and not API_ACCESS_KEY and not credential_path:
+            raise RuntimeError(
+                "RAG_API_ACCESS_KEY must be configured when API authentication is enabled"
+            )
 
-    app.state.generation_profiles = generation(RAG_PACKAGES_DIR, load_generation_profiles(GENERATION_PROFILES_DIR))
-    app.state.credentials = load_credentials(credential_path, rag=True, modes=KNOWLEDGE_BASES, profiles=app.state.generation_profiles)
-    if app.state.generation_profiles and not GENERATION_ACCESS_KEY and not credential_path:
-        raise RuntimeError("RAG_GENERATION_ACCESS_KEY must be configured")
+        app.state.generation_profiles = GENERATION_PROFILES
+        app.state.credentials = load_credentials(credential_path, rag=True, modes=KNOWLEDGE_BASES, profiles=app.state.generation_profiles)
+        if app.state.generation_profiles and not GENERATION_ACCESS_KEY and not credential_path:
+            raise RuntimeError("RAG_GENERATION_ACCESS_KEY must be configured")
 
-    # Тяжёлая инициализация ( ChromaDB, кеш, индексация ) — один раз
-    app.state.admin = Admin() if os.getenv("RAG_ADMIN_ENABLED") == "1" else None
-    app.state.pipeline = None
-    app.state.index_state = "initializing"
-    app.state.index_error = None
-    stopping = asyncio.Event()
-    async def initialize():
-        while not stopping.is_set():
-            try:
-                pipeline = await asyncio.to_thread(RAGPipeline)
-                app.state.pipeline = pipeline
-                app.state.index_state = "degraded" if pipeline.profile_errors else "ready"
-                app.state.index_error = None
-                while pipeline.profile_errors and not stopping.is_set():
+        # Тяжёлая инициализация ( ChromaDB, кеш, индексация ) — один раз
+        app.state.admin = Admin() if os.getenv("RAG_ADMIN_ENABLED") == "1" else None
+        app.state.pipeline = None
+        app.state.index_state = "initializing"
+        app.state.index_error = None
+        stopping = asyncio.Event()
+        async def initialize():
+            while not stopping.is_set():
+                try:
+                    pipeline = await asyncio.to_thread(RAGPipeline)
+                    app.state.pipeline = pipeline
+                    app.state.index_state = "degraded" if pipeline.profile_errors else "ready"
+                    app.state.index_error = None
+                    while pipeline.profile_errors and not stopping.is_set():
+                        try:
+                            await asyncio.wait_for(stopping.wait(), timeout=30)
+                        except TimeoutError:
+                            for mode in list(pipeline.profile_errors):
+                                if stopping.is_set():
+                                    break
+                                await asyncio.to_thread(pipeline.initialize_profile, mode)
+                            app.state.index_state = "degraded" if pipeline.profile_errors else "ready"
+                    return
+                except Exception as exc:
+                    app.state.index_state = "unavailable"
+                    from providers import ProviderStatus
+                    app.state.index_error = type(exc).__name__ + (f" HTTP {exc.status_code}" if isinstance(exc, ProviderStatus) else "")
+                    print("Index initialization failed:", app.state.index_error)
                     try:
                         await asyncio.wait_for(stopping.wait(), timeout=30)
                     except TimeoutError:
-                        for mode in list(pipeline.profile_errors):
-                            if stopping.is_set():
-                                break
-                            await asyncio.to_thread(pipeline.initialize_profile, mode)
-                        app.state.index_state = "degraded" if pipeline.profile_errors else "ready"
-                return
-            except Exception as exc:
-                app.state.index_state = "unavailable"
-                from providers import ProviderStatus
-                app.state.index_error = type(exc).__name__ + (f" HTTP {exc.status_code}" if isinstance(exc, ProviderStatus) else "")
-                print("Index initialization failed:", app.state.index_error)
-                try:
-                    await asyncio.wait_for(stopping.wait(), timeout=30)
-                except TimeoutError:
-                    pass
-    app.state.rate_limiter = RateLimiter() if RATE_LIMIT_ENABLED else None
+                        pass
+        app.state.rate_limiter = RateLimiter() if RATE_LIMIT_ENABLED else None
 
-    # Логгер создаётся один раз; ошибка не останавливает API
-    try:
-        app.state.logger = QueryLogger()
-    except Exception as e:
-        print(f"⚠️  Не удалось инициализировать логирование запросов: {e}")
-        app.state.logger = None
+        # Логгер создаётся один раз; ошибка не останавливает API
+        try:
+            app.state.logger = QueryLogger()
+        except Exception as e:
+            print(f"⚠️  Не удалось инициализировать логирование запросов: {e}")
+            app.state.logger = None
 
-    print("✅ HTTP API готово к работе")
-    from admin.process_lock import ProcessLock
-    from paths import DB_DIR
-    owner = app.state.admin.lock if app.state.admin is not None else ProcessLock(DB_DIR / 'admin' / 'owner.lock')
-    owner.acquire()
-    task = asyncio.create_task(initialize())
-    try:
+        print("✅ HTTP API готово к работе")
+        task = asyncio.create_task(initialize())
         yield
     finally:
-        # A cancelled to_thread does not stop the underlying writer.
-        stopping.set()
-        await task
+        if task is not None:
+            stopping.set()
+            await task
         if app.state.admin is not None:
             await asyncio.to_thread(app.state.admin.executor.shutdown, wait=True)
         from providers.transport import pool
@@ -215,6 +222,11 @@ def readiness(mode: str | None = None):
         raise HTTPException(404, "Unknown mode")
     if pipeline is None or (mode in getattr(pipeline, 'profile_errors', {}) if mode is not None else bool(getattr(pipeline, 'profile_errors', {}))):
         raise HTTPException(503, "Knowledge base not ready")
+    from providers.readiness import provider_ready
+    if hasattr(pipeline,"knowledge_bases"):
+        modes=[mode] if mode is not None else list(pipeline.knowledge_bases)
+        if any(m in pipeline.admin_gate.blocked or not provider_ready(pipeline.knowledge_bases[m]) for m in modes):
+            raise HTTPException(503,"Provider or profile not ready")
     return {"status": "ready"}
 
 @app.get("/health")

@@ -48,17 +48,8 @@ class VectorStore:
         # Инициализация ChromaDB клиента
         self.client = chromadb.PersistentClient(path=self.persist_directory)
         
-        # Получение или создание коллекции
-        try:
-            self.collection = self.client.get_collection(name=collection_name)
-            print(f"Коллекция '{collection_name}' загружена. Документов: {self.collection.count()}")
-        except Exception:
-            self.collection = self.client.create_collection(
-                name=collection_name,
-                metadata={"hnsw:space": "cosine", "rag_embedding_identity": embedding_provider + ":" + (embedding_model or config.EMBEDDING_MODEL)}
-            )
-            print(f"Создана новая коллекция '{collection_name}'")
-        
+        # Open is read-only with respect to the collection catalogue.
+        self.collection = self.client.get_collection(name=collection_name, embedding_function=None)
         self.embedding_provider = embedding_provider
         self.embedding_model = embedding_model or config.EMBEDDING_MODEL
         identity = embedding_provider + ':' + self.embedding_model
@@ -69,12 +60,24 @@ class VectorStore:
             raise ValueError('Existing legacy index: use a new collection for embedding changes')
         if stored is not None and stored != identity:
             raise ValueError('Embedding identity mismatch: use a new collection')
-        if stored is None and (identity != legacy or not self.collection.count()):
-            updated_metadata = {k: v for k, v in metadata.items() if k != 'hnsw:space'}
-            updated_metadata['rag_embedding_identity'] = identity
-            self.collection.modify(metadata=updated_metadata)
+        if stored is None and identity != legacy:
+            raise ValueError("Legacy index requires explicit embedding migration")
         self.openai_client = None  # Legacy injection hook.
     
+    @classmethod
+    def create(cls, collection_name, persist_directory=None, *, embedding_provider="openai", embedding_model=None):
+        """Explicit creation only, never called by search or ordinary profile opening."""
+        from universal import valid_id
+        valid_id(collection_name, collection=True)
+        model = embedding_model or config.EMBEDDING_MODEL
+        if embedding_provider not in ("openai", "gigachat") or not model:
+            raise ValueError("Invalid embedding configuration")
+        ensure_db_dirs()
+        client = chromadb.PersistentClient(path=str(persist_directory or config.CHROMADB_PATH))
+        client.create_collection(name=collection_name, embedding_function=None,
+            metadata={"hnsw:space":"cosine","rag_embedding_identity":embedding_provider+":"+model})
+        return cls(collection_name, persist_directory, embedding_provider=embedding_provider, embedding_model=model)
+
     def _chunk_text(self, text: str) -> List[str]:
         """
         Умное разбиение текста на чанки с учётом семантики.
@@ -258,10 +261,18 @@ class VectorStore:
 
     def _list_data_files(self, data_dir: Path) -> List[Path]:
         """Список файлов в папке data с поддерживаемыми расширениями."""
-        return sorted(
-            path for path in data_dir.iterdir()
-            if path.is_file() and path.suffix.lower() in config.DATA_EXTENSIONS
-        )
+        if data_dir.is_symlink() or getattr(data_dir,"is_junction",lambda:False)():
+            raise ValueError("Linked source directory")
+        files=[]
+        for path in data_dir.iterdir():
+            if path.suffix.lower() not in config.DATA_EXTENSIONS:
+                continue
+            if path.is_symlink() or getattr(path,"is_junction",lambda:False)() or not path.is_file():
+                raise ValueError("Invalid source file")
+            files.append(path)
+        if len({p.name.casefold() for p in files})!=len(files):
+            raise ValueError("Case-insensitive source collision")
+        return sorted(files)
 
     def _index_config_hash(self) -> str:
         """SHA-256 параметров построения векторного индекса."""
@@ -299,7 +310,7 @@ class VectorStore:
 
         return hashlib.sha256(signature.encode("utf-8")).hexdigest()
 
-    def sync_data_directory(self, data_dir: str | Path) -> int:
+    def sync_data_directory(self, data_dir: str | Path, *, allow_empty=False) -> int:
         """Индексирует новые и изменённые документы базы знаний."""
 
         data_dir = Path(data_dir)
@@ -445,7 +456,7 @@ class VectorStore:
         }
         indexed_sources = self._get_indexed_sources()
 
-        if not current_sources and indexed_sources:
+        if not current_sources and indexed_sources and not allow_empty:
             raise RuntimeError(
                 f"Каталог {data_dir} пуст. Удаление всей KB заблокировано."
             )
@@ -500,6 +511,9 @@ class VectorStore:
         Returns:
             список документов с метаданными
         """
+        if self.collection.count() == 0:
+            embedding_tokens.set(0)
+            return []
         filters = {}
         if sources is not None:
             if not sources:
@@ -552,27 +566,4 @@ class VectorStore:
 
 
 if __name__ == "__main__":
-    from admin.process_lock import cli_owner
-    cli_owner()
-    # Тестирование векторного хранилища
-    import sys
-    
-    if not os.getenv("OPENAI_API_KEY"):
-        print("Ошибка: установите переменную окружения OPENAI_API_KEY")
-        sys.exit(1)
-    
-    vector_store = VectorStore(collection_name="test_collection")
-    
-    vector_store.sync_data_directory(config.DATA_DIR)
-    
-    # Поиск
-    results = vector_store.search("Что такое машинное обучение?", top_k=3)
-    print("\nРезультаты поиска:")
-    for i, doc in enumerate(results, 1):
-        print(f"\n{i}. {doc['text'][:200]}...")
-        print(f"   Distance: {doc['distance']}")
-    
-    # Статистика
-    stats = vector_store.get_collection_stats()
-    print(f"\nСтатистика: {stats}")
-
+    raise SystemExit("Use the explicit bootstrap or administration API.")

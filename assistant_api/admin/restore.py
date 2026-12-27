@@ -14,7 +14,6 @@ def files(root):
 
 def replay(snapshot, target):
     source=files(snapshot); current=files(target)
-    if not source: raise ValueError('Empty snapshot')
     for name, path in source.items():
         fd,tmp=tempfile.mkstemp(dir=target,prefix='.restore-')
         try:

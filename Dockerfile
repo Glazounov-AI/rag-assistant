@@ -1,5 +1,5 @@
 FROM python:3.14.4-slim
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 PIP_NO_CACHE_DIR=1
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 PIP_NO_CACHE_DIR=1 PYTHONPATH=/app/assistant_api
 WORKDIR /app
 RUN groupadd -g 10001 app && useradd -u 10001 -g app -M app && mkdir -p /data && chown app:app /data
 COPY requirements-runtime.txt /tmp/requirements.txt

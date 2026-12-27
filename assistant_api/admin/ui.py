@@ -68,7 +68,6 @@ def change(request, body, delete=False):
         if actual != body.revision: raise HTTPException(409,'Document changed; reload')
         if delete:
             if actual is None: raise HTTPException(404)
-            if not any(x != path and x.is_file() and x.suffix.lower() in {'.md','.txt','.markdown'} for x in path.parent.iterdir()): raise HTTPException(409,'Cannot delete last document')
             path.unlink()
         else:
             data=body.content.encode('utf-8')
@@ -146,7 +145,9 @@ def restore(body:Restore,request:Request):
     with admin.state.db() as db:
         db.execute('BEGIN IMMEDIATE')
         if not db.execute("SELECT 1 FROM jobs WHERE id=? AND mode=? AND status='succeeded'",(body.snapshot,body.mode)).fetchone(): raise HTTPException(404,'Unknown successful snapshot')
-        if not path.is_dir() or path.is_symlink() or not files(path): raise HTTPException(409,'Invalid snapshot')
+        if not path.is_dir() or path.is_symlink(): raise HTTPException(409,'Invalid snapshot')
+        try: files(path)
+        except ValueError: raise HTTPException(409,'Invalid snapshot') from None
         if body.mode in p.admin_gate.blocked or db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') OR phase IN ('recovery_required','restore_required')").fetchone(): raise HTTPException(409,'Synchronization or recovery pending')
         db.execute('INSERT INTO jobs VALUES (?,?,?,?,?,?,?)',(job,body.mode,'queued','queued',time.time(),None,None))
         db.execute('INSERT INTO audit VALUES (?,?,?)',(time.time(),'restore_requested',body.snapshot))

@@ -22,6 +22,9 @@ class Login(BaseModel):
 class Target(BaseModel):
     mode: str = Field(min_length=1,max_length=64)
 
+class SyncTarget(Target):
+    confirm_mirror: bool = False
+
 class Admin:
     def __init__(self):
         credential_path = os.getenv('RAG_ADMIN_CREDENTIAL_DB')
@@ -39,29 +42,30 @@ class Admin:
     def expected(self):
         return self.credentials.current() if self.credentials else self.bootstrap_hash
 
-    def run(self, pipeline, job, mode, restore_from=None):
+    def run(self, pipeline, job, mode, restore_from=None, confirm_mirror=False):
         phase = "snapshot"
         try:
             with pipeline.admin_gate.write(mode):
                 self.state.update(job,'running','snapshot')
                 snapshot = self.root / 'snapshots' / job
-                shutil.copytree(restore_from or pipeline.knowledge_bases[mode]['data_dir'], snapshot)
+                source=Path(restore_from or pipeline.knowledge_bases[mode]['data_dir'])
+                if source.is_symlink() or any(x.is_symlink() or getattr(x,"is_junction",lambda:False)() for x in source.rglob("*")):
+                    raise ValueError("Linked source")
+                shutil.copytree(source, snapshot)
                 if restore_from:
                     from admin.restore import replay
                     self.state.update(job,'running','restore_sources')
                     phase = 'restore'
                     replay(snapshot,pipeline.knowledge_bases[mode]['data_dir'])
+                if not (confirm_mirror or restore_from) and 'deleted' in preview(pipeline.vector_stores[mode],snapshot).values():
+                    raise RuntimeError("Mirror deletion requires confirmation")
                 self.state.update(job,'running','index')
                 phase = 'index'
-                count = synchronize(pipeline.vector_stores[mode],pipeline.object_registry,mode,pipeline.knowledge_bases[mode],snapshot)
+                count = synchronize(pipeline.vector_stores[mode],pipeline.object_registry,mode,pipeline.knowledge_bases[mode],snapshot,**({'allow_empty':True} if confirm_mirror or restore_from else {}))
                 self.state.update(job,'succeeded','verified',count)
         except Exception as exc:
             self.state.update(job,'failed','restore_required' if phase == 'restore' else 'recovery_required' if phase == 'index' else 'snapshot_failed',error=type(exc).__name__)
 
-    def recover(self):
-        # Startup sync has already reconciled live sources before publication.
-        with self.state.db() as db:
-            db.execute("UPDATE jobs SET status='interrupted',phase='startup_reconciled',updated=? WHERE status IN ('queued','running')",(time.time(),))
 
 
 def service(request):
@@ -229,18 +233,25 @@ def dry_run(body: Target,request: Request):
     return documents(request,body.mode)
 
 @router.post('/sync/jobs',status_code=202)
-def start(body: Target,request: Request):
+def start(body: SyncTarget,request: Request):
     admin = authorized(request,True)
     p = pipeline_for(request,body.mode)
     if body.mode not in p.admin_modes:
         raise HTTPException(403,'Read-only source')
+    if not body.confirm_mirror:
+        try:
+            with p.admin_gate.read(body.mode):
+                if "deleted" in preview(p.vector_stores[body.mode],p.knowledge_bases[body.mode]["data_dir"]).values():
+                    raise HTTPException(409,"Mirror deletion requires confirmation")
+        except Busy:
+            raise HTTPException(503,"Synchronization in progress") from None
     job = secrets.token_hex(16)
     with admin.state.db() as db:
         db.execute('BEGIN IMMEDIATE')
         if db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') OR phase IN ('recovery_required','restore_required')").fetchone():
             raise HTTPException(409,'Synchronization already queued')
         db.execute('INSERT INTO jobs VALUES (?,?,?,?,?,?,?)',(job,body.mode,'queued','queued',time.time(),None,None))
-    admin.executor.submit(admin.run,p,job,body.mode)
+    admin.executor.submit(admin.run,p,job,body.mode,confirm_mirror=body.confirm_mirror)
     return {'id':job}
 
 @router.get('/jobs')

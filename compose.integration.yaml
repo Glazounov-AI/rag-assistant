@@ -1,0 +1,45 @@
+name: rag-assistant
+services:
+  rag-assistant:
+    build: .
+    image: rag-assistant:f6a-p21
+    restart: unless-stopped
+    env_file: .env.docker
+    environment:
+      RAG_DB_DIR: /data/db
+      RAG_CLIENTS_FILE: /run/config/clients.json
+      RAG_PACKAGES_DIR: /packages
+    ports:
+      - "127.0.0.1:9991:9991"
+    volumes:
+      - app-data:/data
+      - type: bind
+        source: ${RAG_PACKAGES_HOST_DIR:-./packages}
+        target: /packages
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RAG_CLIENTS_HOST_FILE:?Set RAG_CLIENTS_HOST_FILE}
+        target: /run/config/clients.json
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - shared
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9991/health/ready', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  app-data:
+networks:
+  shared:
+    external: true
+    name: glazounov-ai

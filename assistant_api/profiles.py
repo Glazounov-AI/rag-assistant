@@ -37,8 +37,8 @@ def load_profiles(directory, existing):
         if p.get("embedding_provider") == "gigachat" and not p.get("embedding_model"):
             raise ValueError("Explicit embedding model required")
         p["data_dir"] = (manifest.parent / p["data_dir"]).resolve()
-        if not p["data_dir"].is_dir() or not any(x.is_file() and x.suffix.lower() in {".md",".txt",".markdown"} for x in p["data_dir"].iterdir()):
-            raise ValueError("Empty or missing knowledge base")
+        if not p["data_dir"].is_dir():
+            raise ValueError("Missing knowledge base")
         p["system_prompt"] = (manifest.parent / p.pop("prompt_file")).read_text(encoding="utf-8").strip()
         if not p["system_prompt"]:
             raise ValueError("Empty system prompt")
