@@ -19,11 +19,11 @@ def test_profile_save(setup):
 
 def test_restore(setup,monkeypatch):
     c,app,admin=setup; app.include_router(router); h=login(c)
-    monkeypatch.setattr(routes,'synchronize',lambda *a:1)
+    monkeypatch.setattr(routes,'synchronize',lambda *a,**kw:1)
     def wait(j):
         for _ in range(100):
             row=c.get(P+'/jobs/'+j).json()
-            if row['status'] in ('succeeded','failed'): return row
+            if row['status'] in ('succeeded','failed') and not app.state.pipeline.admin_gate.writers: return row
             time.sleep(.02)
         raise AssertionError('timeout')
     j=c.post(P+'/sync/jobs',json={'mode':'portfolio'},headers=h).json()['id']; assert wait(j)['status']=='succeeded'

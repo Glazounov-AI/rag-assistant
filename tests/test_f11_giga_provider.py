@@ -36,7 +36,7 @@ def test_missing_credentials(monkeypatch):
 def test_embedding_identity(tmp_path,monkeypatch):
     from vector_store import VectorStore
     monkeypatch.setenv('OPENAI_API_KEY','test-only')
-    store=VectorStore('f11_identity',tmp_path,embedding_provider='gigachat',embedding_model='Embeddings')
+    store=VectorStore.create('f11_identity',tmp_path,embedding_provider='gigachat',embedding_model='Embeddings')
     assert store.collection.metadata['rag_embedding_identity']=='gigachat:Embeddings'
     with pytest.raises(ValueError,match='identity mismatch'):
         VectorStore('f11_identity',tmp_path)
@@ -83,7 +83,9 @@ def test_empty_legacy_cosine(tmp_path, monkeypatch):
     from vector_store import VectorStore
     client=chromadb.PersistentClient(path=str(tmp_path))
     client.create_collection('empty_legacy',metadata={'hnsw:space':'cosine','custom':'keep'})
-    store=VectorStore('empty_legacy',tmp_path,embedding_provider='gigachat',embedding_model='Embeddings')
+    with pytest.raises(ValueError,match='Legacy index requires explicit embedding migration'):
+        VectorStore('empty_legacy',tmp_path,embedding_provider='gigachat',embedding_model='Embeddings')
+    store=VectorStore('empty_legacy',tmp_path)
     assert store.collection.metadata['custom']=='keep'
     store.collection.add(ids=['a','b'],embeddings=[[1.,0.],[10.,1.]])
     assert store.collection.query(query_embeddings=[[1.,0.]],n_results=2)['distances'][0][1] < .01

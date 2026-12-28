@@ -69,13 +69,36 @@ def test_A06_bootstrap(tmp_path):
 
 
 def test_A07_upgrade_synthetic_SD(tmp_path):
-    # Build exactly the supplied SD integration package with its own exporter.
-    sd=Path(os.environ["F12_SD_SOURCE"])
+    # Local F12-C acceptance always supplies the exact SD Git archive. The
+    # stand-alone RAG CI has no SD checkout and exercises the same migration
+    # assertions with a clearly labelled, synthetic package contract.
     package_dir=tmp_path/"packages"
     package_dir.mkdir()
     archive=tmp_path/"sd-package.zip"
-    subprocess.run([sys.executable,str(sd/"scripts"/"build_rag_package.py"),str(archive)],check=True)
     import zipfile
+    if os.getenv("F12_SD_SOURCE"):
+        sd=Path(os.environ["F12_SD_SOURCE"])
+        subprocess.run([sys.executable,str(sd/"scripts"/"build_rag_package.py"),str(archive)],check=True)
+    else:
+        if os.getenv("F12_REQUIRE_SD_SOURCE")=="1":
+            raise RuntimeError("Exact SD source is required for F12-C acceptance")
+        print("A07 fixture: synthetic stand-alone CI package (not SD integration)")
+        fields={"domain":"it_support","category":"VPN","subcategory":None,"intent":"report_issue",
+                "confidence":0.9,"needs_clarification":False}
+        schema={"type":"object","properties":{k:{"type":("null" if v is None else "boolean" if isinstance(v,bool) else "number" if isinstance(v,float) else "string")} for k,v in fields.items()},
+                "required":list(fields),"additionalProperties":False}
+        def js(x): return json.dumps(x).encode()
+        files={"docs/synthetic.md":b"Fixture document for migration.", "prompt.md":b"Use only sources.",
+               "profiles/sd.json":js(dict(mode="it_service_desk",collection="it_service_desk_kb",data_dir="../docs",prompt_file="../prompt.md",
+                model="gpt-4o-mini",top_k=3,max_tokens=100,max_query_length=1000,rate_limit_per_minute=5,
+                temperature=0,cache_enabled=False,log_content=False)),"schema.json":js(schema)}
+        for name in ("it_service_desk_classifier","it_service_desk_semantic"):
+            files["generation/"+name+".json"]=js(dict(profile=name,version="v1",model="gpt-4o-mini",prompt_file="../prompt.md",schema_file="../schema.json"))
+        manifest=dict(format_version=1,package_id="it-service-desk",package_version="1.0.0",retrieval_profiles="profiles",
+                      generation_profiles="generation",files={k:hashlib.sha256(v).hexdigest() for k,v in files.items()})
+        with zipfile.ZipFile(archive,"w") as z:
+            for name,content in files.items(): z.writestr(name,content)
+            z.writestr("manifest.json",js(manifest))
     with zipfile.ZipFile(archive) as z:
         z.extractall(package_dir/"it-service-desk")
     creds=tmp_path/"clients.json"
@@ -87,6 +110,7 @@ def test_A07_upgrade_synthetic_SD(tmp_path):
     invoke(tmp_path,"legacy_setup",**kwargs)
     invoke(tmp_path,"legacy_upgrade",**kwargs)
     invoke(tmp_path,"legacy_check",**kwargs)
+    invoke(tmp_path,"legacy_restore",**kwargs)
 
 
 def worker(step,root):
@@ -201,6 +225,26 @@ def worker(step,root):
         sys.argv=["bootstrap","--offline-confirmed","--upgrade","--legacy-dir",str(LEGACY),"--backup",str(backup)]
         bootstrap.main()
         assert backup.joinpath("manifest.json").is_file()
+        assert calls=={"embedding":0,"completion":0}
+        return
+
+    if step=="legacy_restore":
+        from admin.backup import transfer,inventory
+        backup=root.parent/(root.name+"-backup")
+        target=root.parent/(root.name+"-restored")
+        transfer(backup,target,restore=True)
+        expected=json.loads((backup/"manifest.json").read_text())
+        actual=inventory(target)
+        # Restore deliberately revokes administrative sessions. All other
+        # files, including Chroma and credentials, must be byte-identical.
+        mutable={"db/admin/admin.db","db/admin/admin.db-wal","db/admin/admin.db-shm"}
+        assert {k:v for k,v in actual.items() if k not in mutable}=={k:v for k,v in expected.items() if k not in mutable}
+        import sqlite3
+        with sqlite3.connect(target/"db/admin/admin.db") as db:
+            assert db.execute("PRAGMA integrity_check").fetchone()==("ok",)
+            assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()==(0,)
+            assert json.loads(db.execute("SELECT payload FROM profile_settings WHERE mode='support'").fetchone()[0])["top_k"]==7
+        assert not (target/"rag"/"configuration-v1.json").exists()
         assert calls=={"embedding":0,"completion":0}
         return
 

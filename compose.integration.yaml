@@ -2,7 +2,7 @@ name: rag-assistant
 services:
   rag-assistant:
     build: .
-    image: rag-assistant:f6a-p21
+    image: rag-assistant:1.5.0-local
     restart: unless-stopped
     env_file: .env.docker
     environment:

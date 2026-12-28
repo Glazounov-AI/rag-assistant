@@ -81,7 +81,7 @@ def test_invalid_aliases():
 
 def test_portfolio_metadata():
     from object_registry import read_objects
-    folder = Path(__file__).resolve().parents[1] / "assistant_api" / "data" / "portfolio"
+    folder = Path(__file__).resolve().parents[1] / "deployment" / "legacy" / "data" / "portfolio"
     rows = read_objects(folder, C)
     assert len(rows) >= 5
     assert all(o["title"] != o["summary"] for o, _ in rows)

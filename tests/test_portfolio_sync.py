@@ -410,7 +410,7 @@ def test_support_sync_and_document_deletion(tmp_path, monkeypatch):
     document = data_dir / "test.md"
     document.write_text("Тестовый документ базы поддержки. " * 20, encoding="utf-8")
 
-    store = VectorStore(
+    store = VectorStore.create(
         collection_name="api_rag_collection",
         persist_directory=tmp_path / "chroma",
     )

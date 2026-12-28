@@ -240,6 +240,12 @@ def start(body: SyncTarget,request: Request):
     p = pipeline_for(request,body.mode)
     if body.mode not in p.admin_modes:
         raise HTTPException(403,'Read-only source')
+    # Preserve the conflict response for an already active job, including
+    # recovery-required jobs, before taking a reader lease for preview.
+    from admin.batch_jobs import pending
+    with admin.state.db() as db:
+        if pending(db):
+            raise HTTPException(409,'Synchronization already queued')
     if not body.confirm_mirror:
         try:
             with p.admin_gate.read(body.mode):
@@ -250,7 +256,7 @@ def start(body: SyncTarget,request: Request):
     job = secrets.token_hex(16)
     with admin.state.db() as db:
         db.execute('BEGIN IMMEDIATE')
-        if db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') OR phase IN ('recovery_required','restore_required')").fetchone():
+        if pending(db):
             raise HTTPException(409,'Synchronization already queued')
         db.execute('INSERT INTO jobs VALUES (?,?,?,?,?,?,?)',(job,body.mode,'queued','queued',time.time(),None,None))
     admin.executor.submit(admin.run,p,job,body.mode,confirm_mirror=body.confirm_mirror)

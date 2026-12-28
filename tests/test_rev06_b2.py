@@ -6,10 +6,10 @@ from admin.embedding_migration import verify_index, switch_mapping, apply_migrat
 from admin.state import State
 
 
-def test_profile_failure_isolated(monkeypatch):
+def test_profile_failure_isolated(monkeypatch,tmp_path):
     import rag_pipeline as m
     p = m.RAGPipeline.__new__(m.RAGPipeline)
-    p.knowledge_bases = {x: {'collection':x,'data_dir':'unused'} for x in ('bad','good')}
+    p.knowledge_bases = {x: {'collection':x,'data_dir':str(tmp_path)} for x in ('bad','good')}
     p.default_mode = 'bad'
     p.admin_gate = Coordinator()
     p.vector_stores = {}; p.profile_errors = {}; p.object_registry = None
