@@ -243,7 +243,10 @@ def apply_plan(admin,p,gid,members,plan):
                         if plan["kind"]!="sync":
                             atomic(root/name,item["data"])
                     elif item["action"]=="delete":
-                        if (root/name).exists():
+                        if plan["kind"]=="clear":
+                            if (root/name).exists():
+                                (root/name).unlink()
+                        elif (root/name).exists():
                             raise ValueError("Source appeared after preview")
                         rows=vector_rows(store,name)
                         if rows:
@@ -253,10 +256,12 @@ def apply_plan(admin,p,gid,members,plan):
                 for item in group["items"]:
                     if item["action"]=="index" and (statuses.get(item["name"])!="current" or file_digest(file_bytes(root/item["name"]))!=sha(item["data"])):
                         raise RuntimeError("Imported document verification failed")
-                    if item["action"]=="delete" and vector_rows(store,item["name"]):
+                    if item["action"]=="delete" and (vector_rows(store,item["name"]) or (root/item["name"]).exists()):
                         raise RuntimeError("Mirror deletion verification failed")
                 if "objects" in group:
                     p.object_registry.replace(mode,group["objects"])
+                if plan["kind"]=="clear" and (store.collection.count()!=0 or store._list_data_files(root)):
+                    raise RuntimeError("Clear verification failed")
                 counts[mode]=updated+sum(i["action"]=="delete" for i in group["items"])
             finish(admin,gid,members,"batch_verified","succeeded",counts=counts)
         except Exception as exc:

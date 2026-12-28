@@ -197,6 +197,8 @@ def apply(data,source_plan,effective, *, upgrade=False,demo=False):
 
 def ensure_clean():
     """Called under lifetime owner lock; default is the only implicit creation."""
+    if u.MAINTENANCE.exists() or u.MAINTENANCE.is_symlink():
+        raise RuntimeError("Incomplete catalogue operation; restore verified offline backup")
     if u.FILE.exists():
         return
     if requested_configuration() or legacy_index() or existing_source_tree():
@@ -214,6 +216,8 @@ def main():
     parser.add_argument("--demo",action="store_true")
     parser.add_argument("--paid-api-confirmed",action="store_true")
     args=parser.parse_args()
+    if u.MAINTENANCE.exists() or u.MAINTENANCE.is_symlink():
+        raise RuntimeError("Incomplete catalogue operation; restore verified offline backup")
     if args.demo and (args.upgrade or not args.paid_api_confirmed):
         parser.error("Demo requires new installation and paid API confirmation")
     if args.upgrade and not args.backup:

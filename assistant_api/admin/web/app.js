@@ -1,10 +1,10 @@
 'use strict';
-const $=id=>document.getElementById(id);let docData={},jobData=[];const rendered=new Map();let snapshotManual=false,snapshotMode=null;let batchToken=null,batchRejected=false,batchKind=null,batchPreviewMode=null;
+const $=id=>document.getElementById(id);let docData={},jobData=[];const rendered=new Map();let snapshotManual=false,snapshotMode=null;let batchToken=null,batchRejected=false,batchKind=null,batchPreviewMode=null;let catalogPlan=null;
 function changed(key,value){const next=JSON.stringify(value);if(rendered.get(key)===next)return false;rendered.set(key,next);return true;}
 function options(id,rows,preferred){const node=$(id);if(changed(id,rows)){node.replaceChildren(...rows.map(([v,t])=>new Option(t,v)));}if(preferred!==undefined&&[...node.options].some(o=>o.value===preferred)&&node.value!==preferred)node.value=preferred;}let embeddingProvider='',embeddingModel='';let csrf='',revision=null,dirty=false,collections=[],busy=false,editorMode=null,profileMode=null,profileRevision=null;
 const msg=(t,error=false)=>{ $('message').textContent=t; $('message').className=error?'error':'notice'; };
 const passwordMsg=(t,error=false)=>{ $('passwordMessage').textContent=t; $('passwordMessage').className=error?'error':'notice'; };
-function session(on){if(!on){resetBatch();resetModels();for(const d of document.querySelectorAll('#panel details'))d.open=false;}$('login').hidden=on;$('panel').hidden=!on;$('logout').hidden=!on;if(!on){$('passwordChange').reset();$('security').open=false;passwordMsg('');rendered.clear();snapshotManual=false;snapshotMode=null;profileMode=null;profileRevision=null;csrf='';sessionStorage.removeItem('rag-admin-csrf');clearEditor();for(const id of ['documents','profiles','jobs','audit','snapshots'])$(id).textContent='';}}
+function session(on){if(!on){resetBatch();resetCatalogPlan();$('catalogRows').replaceChildren();$('configFile').value='';resetModels();for(const d of document.querySelectorAll('#panel details'))d.open=false;}$('login').hidden=on;$('panel').hidden=!on;$('logout').hidden=!on;if(!on){$('passwordChange').reset();$('security').open=false;passwordMsg('');rendered.clear();snapshotManual=false;snapshotMode=null;profileMode=null;profileRevision=null;csrf='';sessionStorage.removeItem('rag-admin-csrf');clearEditor();for(const id of ['documents','profiles','jobs','audit','snapshots'])$(id).textContent='';}}
 async function api(path,method='GET',body){const r=await fetch('api/'+path,{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},...(body===undefined?{}:{body:JSON.stringify(body)})});if(r.status===401&&path!=='auth/login'&&path!=='auth/password'){session(false);throw Error('Требуется вход');}const data=await r.json();if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'HTTP '+r.status);return data;}
 const mode=()=>$('mode').value;const managed=()=>collections.find(x=>x.mode===mode())?.managed;
 function clearEditor(){revision=null;dirty=false;editorMode=null;$('name').value='';$('content').value='';$('name').readOnly=false;}
@@ -14,7 +14,7 @@ function ask(title,body,action='Подтвердить',danger=false){
  return new Promise((resolve,reject)=>{const done=()=>resolve(d.returnValue==='yes');d.addEventListener('close',done,{once:true});try{d.showModal();$('confirmNo').focus();}catch(e){d.removeEventListener('close',done);reject(e);}});
 }
 async function allowDiscard(){return !dirty||await ask('Несохранённые изменения','Отменить несохранённые изменения?','Отменить изменения',true);}
-function controls(){batchControls();$('content').readOnly=busy;$('name').disabled=busy;for(const b of $('documents').querySelectorAll('button[data-doc-status]'))b.disabled=busy||b.dataset.docStatus==='deleted';for(const id of ['logout','refresh','preview','mode','profileLoad','snapshotChoice'])$(id).disabled=busy;const c=collections.find(x=>x.mode===mode());$('profileSave').disabled=busy||!c?.managed||profileMode!==mode()||!profileRevision;$('profileHint').hidden=profileMode===mode()&&!!profileRevision;$('getModels').disabled=$('profileSave').disabled;$('checkProvider').disabled=$('profileSave').disabled;$('probeGeneration').disabled=$('profileSave').disabled;$('probeEmbedding').disabled=$('profileSave').disabled;$('preview').disabled=busy||!c||(c.source_blocked??c.blocked);$('restore').disabled=busy||!c?.managed||c.blocked||!$('snapshotChoice').value;const stateText=c?`${c.collection} · ${c.managed?'Управляемая':'Только чтение'} · ${c.blocked?((c.source_blocked??true)?'Заблокирована':'Индексация недоступна'):'Доступна'}`:'';if($('state').textContent!==stateText)$('state').textContent=stateText;$('sync').disabled=busy||!c?.managed||c.blocked;for(const id of ['new','save','delete'])$(id).disabled=busy||!c?.managed||(c.source_blocked??c.blocked);}
+function controls(){batchControls();catalogControls();$('content').readOnly=busy;$('name').disabled=busy;for(const b of $('documents').querySelectorAll('button[data-doc-status]'))b.disabled=busy||b.dataset.docStatus==='deleted';for(const id of ['logout','refresh','preview','mode','profileLoad','snapshotChoice'])$(id).disabled=busy;const c=collections.find(x=>x.mode===mode());$('profileSave').disabled=busy||!c?.managed||profileMode!==mode()||!profileRevision;$('profileHint').hidden=profileMode===mode()&&!!profileRevision;$('getModels').disabled=$('profileSave').disabled;$('checkProvider').disabled=$('profileSave').disabled;$('probeGeneration').disabled=$('profileSave').disabled;$('probeEmbedding').disabled=$('profileSave').disabled;$('preview').disabled=busy||!c||(c.source_blocked??c.blocked);$('restore').disabled=busy||!c?.managed||c.blocked||!$('snapshotChoice').value;const stateText=c?`${c.collection} · ${c.managed?'Управляемая':'Только чтение'} · ${c.blocked?((c.source_blocked??true)?'Заблокирована':'Индексация недоступна'):'Доступна'}`:'';if($('state').textContent!==stateText)$('state').textContent=stateText;$('sync').disabled=busy||!c?.managed||c.blocked;$('clearCollection').disabled=busy||!c?.managed||c.blocked;for(const id of ['new','save','delete'])$(id).disabled=busy||!c?.managed||(c.source_blocked??c.blocked);}
 async function docs(){const m=mode();const data=await api('documents?mode='+encodeURIComponent(m));if(m!==mode())return;docData=data;if(changed("docs",[m,data]))renderDocs(m);}
 function renderDocs(m=mode()){const data=docData;$('documents').replaceChildren();const filtered=Object.entries(data).filter(([name])=>name.toLowerCase().includes($('docSearch').value.toLowerCase()));paged($('documents'),filtered,50,([name,status],host)=>{const b=document.createElement('button');b.textContent=name+' — '+(status==='unverified'?'Индекс не проверен':status);b.dataset.docStatus=status;b.disabled=busy||status==='deleted';b.onclick=()=>run(async()=>{if(!(await allowDiscard()))return;const d=await api('source?'+new URLSearchParams({mode:m,name}));if(m!==mode())return;$('name').value=d.name;$('name').readOnly=true;$('content').value=d.content;revision=d.revision;editorMode=m;dirty=false;});host.append(b);});}
 async function refresh(full=false){
@@ -97,10 +97,10 @@ async function cancelBatch(){
 async function previewBatch(body){
  await cancelBatch();const m=mode();
  const result=await api('batch/preview','POST',body);
- batchToken=result.token;batchRejected=result.rejected;batchKind=body.kind==='sync'?(body.mirror?'mirror':'sync'):'import';batchPreviewMode=m;
+ batchToken=result.token;batchRejected=result.rejected;batchKind=body.kind==='clear'?'clear':body.kind==='sync'?(body.mirror?'mirror':'sync'):'import';batchPreviewMode=m;
  const host=$('batchResult');host.hidden=false;host.replaceChildren();
  const changes=result.rows.filter(x=>x.action!=='skip');
- host.append(el('h3',batchKind==='mirror'?'Зеркальная синхронизация':batchKind==='sync'?'Добавление и обновление':'Предварительный анализ импорта'));
+ host.append(el('h3',batchKind==='clear'?'Очистка коллекции':batchKind==='mirror'?'Зеркальная синхронизация':batchKind==='sync'?'Добавление и обновление':'Предварительный анализ импорта'));
  const counts={new:0,changed:0,current:0,deleted:0,conflict:0};
  for(const row of result.rows)counts[row.status]=(counts[row.status]||0)+1;
  host.append(el('p',Object.entries(counts).map(([k,v])=>tr(k)+': '+v).join(' · ')+' · Операций: '+changes.length));
@@ -129,9 +129,57 @@ $('batchPreview').onclick=()=>run(async()=>{
 $('batchCancel').onclick=()=>run(cancelBatch);
 $('batchCommit').onclick=()=>run(async()=>{
  if(!batchToken||batchRejected||batchPreviewMode!==mode())throw Error('Повторите анализ');
- if(!await ask(batchKind==='mirror'?'Подтверждение зеркала':'Подтверждение операции',batchKind==='mirror'?'Документы, отсутствующие в каталоге, будут удалены из индекса. Возможны платные embeddings.':'Будут добавлены или обновлены только документы из анализа. Возможны платные embeddings.','Выполнить',batchKind==='mirror'))return;
+ if(!await ask(batchKind==='clear'?'Очистка коллекции':batchKind==='mirror'?'Подтверждение зеркала':'Подтверждение операции',batchKind==='clear'?'Будут удалены документы и их векторы. Коллекция и профиль сохранятся.':batchKind==='mirror'?'Документы, отсутствующие в каталоге, будут удалены из индекса. Возможны платные embeddings.':'Будут добавлены или обновлены только документы из анализа. Возможны платные embeddings.','Выполнить',batchKind==='mirror'||batchKind==='clear'))return;
  const result=await api('batch/commit','POST',{token:batchToken,confirmed:true});
  resetBatch();$('batchFiles').value='';msg(result.group?'Групповое задание '+result.group:'Изменений нет');await refresh();
 });
 for(const id of ['batchFiles','batchTarget','batchPolicy'])$(id).onchange=()=>run(cancelBatch);
 Object.assign(labels,{conflict:'Конфликт',reject:'Отклонить',skip:'Пропустить',index:'Индексировать',batch_queued:'Групповой импорт: очередь',batch_writing:'Групповой импорт: запись',batch_verified:'Групповой импорт: проверено',batch_rolled_back:'Групповой импорт: откат',batch_rejected:'Групповой импорт: отклонён',batch_cancelled:'Групповой импорт: отменён'});
+
+$('clearCollection').onclick=()=>run(async()=>{if(!await allowDiscard())return;await previewBatch({kind:'clear',collection:activeCollection()});});
+function resetCatalogPlan(){
+ catalogPlan=null;$('catalogChanges').replaceChildren();rendered.delete('table:catalogChanges');pages.set('catalogChanges',0);$('catalogDownload').disabled=true;
+}
+function catalogControls(){
+ for(const id of ['catalogList','configExport','catalogOperation','catalogMode','catalogCollection','catalogProvider','catalogEmbedding','detachMode','deleteCollection','configFile','configReplace','configDefault','catalogPreview'])$(id).disabled=busy;
+ $('catalogDownload').disabled=busy||!catalogPlan;
+}
+function downloadJSON(name,data){
+ const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+ const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+function catalogOperation(){
+ const op=$('catalogOperation').value;
+ for(const [kind,id] of [['create','catalogCreate'],['detach','catalogDetach'],['delete','catalogDelete'],['import','catalogImport']])$(id).hidden=op!==kind;
+ resetCatalogPlan();
+}
+$('catalogOperation').onchange=catalogOperation;
+$('catalogProvider').onchange=()=>{$('catalogEmbedding').value=$('catalogProvider').value==='openai'?'text-embedding-3-small':'';resetCatalogPlan();};
+for(const id of ['catalogMode','catalogCollection','catalogEmbedding','detachMode','deleteCollection','configFile','configReplace','configDefault'])$(id).onchange=resetCatalogPlan;
+$('catalogList').onclick=()=>run(async()=>{
+ const rows=await api('catalog/collections');
+ table($('catalogRows'),['Коллекция','Чанки','Профили','Удаление'],rows.map(r=>[r.collection,r.chunks,r.profiles.join(', ')||'—',r.system?'Системная':r.protected?'Защищена':'Свободная']));
+});
+$('configExport').onclick=()=>run(async()=>{
+ if(!await ask('Экспорт конфигурации','Экспортируются параметры и промпты, без файлов документов, ключей API, ACL и сессий. Проверьте содержимое промптов перед передачей.','Скачать'))return;
+ downloadJSON('rag-configuration-v1.json',await api('catalog/export'));
+});
+$('catalogPreview').onclick=()=>run(async()=>{
+ resetCatalogPlan();const operation=$('catalogOperation').value;let request={operation};
+ if(operation==='create')Object.assign(request,{mode:$('catalogMode').value.trim(),collection:$('catalogCollection').value.trim(),embedding_provider:$('catalogProvider').value,embedding_model:$('catalogEmbedding').value.trim()});
+ if(operation==='detach')request.mode=$('detachMode').value.trim();
+ if(operation==='delete')request.collection=$('deleteCollection').value.trim();
+ if(operation==='import'){
+   const f=$('configFile').files[0];if(!f||f.size>2000000)throw Error('Выберите JSON до 2 МБ');
+   request.configuration=JSON.parse(await f.text());request.replace_existing=$('configReplace').checked;request.adopt_default_mode=$('configDefault').checked;
+ }
+ const result=await api('catalog/preview','POST',request);
+ catalogPlan=result.plan;
+ table($('catalogChanges'),['Операция','Профиль','Коллекция','Чанки'],result.changes.map(r=>[r.action,r.mode??'—',r.collection??'—',r.chunks??'—']));
+ msg(result.changes.length?'План проверен. Скачайте его и примените offline с резервной копией.':'Изменений нет.');
+});
+$('catalogDownload').onclick=()=>run(async()=>{
+ if(!catalogPlan)return;
+ if(!await ask('Сохранение offline-плана','План не меняет работающий сервер. Применение требует остановки соответствующего экземпляра, подтверждения и проверенного backup.','Скачать'))return;
+ downloadJSON('rag-catalog-plan.json',catalogPlan);
+});

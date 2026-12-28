@@ -156,6 +156,10 @@ def requested(body):
     mirror=body.get("mirror",False)
     if type(mirror) is not bool or kind!="sync" and mirror:
         raise ValueError("Invalid mirror option")
+    if kind=="clear":
+        if set(body)!={"kind","collection"} or selection is None:
+            raise ValueError("Clear requires explicit collection")
+        return kind,"update",False,[(selection,None,None)]
     if kind=="sync":
         if "files" in body or "zip" in body:
             raise ValueError("Unexpected upload")
@@ -229,6 +233,10 @@ def build(p,body):
             files,statuses,version=source_state(p,mode)
             plan[mode]={"collection":col,"version":version,"files":files,"statuses":statuses,"items":[]}
         group=plan[mode]
+        if kind=="clear":
+            for doc in sorted(set(group["files"])|set(group["statuses"])):
+                group["items"].append({"name":filename(doc),"status":"deleted","action":"delete","reason":"Explicit collection clear","data":None})
+            continue
         if kind=="sync":
             staged_bytes=0
             staged_count=0
@@ -277,6 +285,8 @@ def build(p,body):
         changed={i["name"] for i in group["items"] if i["action"] in ("index","delete")}
         if catalog:
             old=p.object_registry.objects(mode)
+            if kind=="clear" and any(source not in changed for _,source in old):
+                raise ValueError("Unidentified catalog source; repair before clear")
             new=[(obj,source) for obj,source in old if source not in changed]
         for i in group["items"]:
             if i["action"]=="index":

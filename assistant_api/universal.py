@@ -9,6 +9,7 @@ from paths import DB_DIR
 
 ROOT = Path(os.getenv("RAG_ADMIN_ROOT", str(DB_DIR.parent / "rag"))).resolve()
 FILE = ROOT / "configuration-v1.json"
+MAINTENANCE = ROOT / "catalog-maintenance.json"
 PROMPT = ("Ты — универсальный ассистент по базе знаний. Используй только сведения "
           "из предоставленных источников. Если сведений недостаточно, прямо сообщи об этом. "
           "Не придумывай факты. Отвечай на языке пользователя.")
@@ -96,6 +97,8 @@ def validate(data):
 
 
 def load():
+    if MAINTENANCE.exists() or MAINTENANCE.is_symlink():
+        raise RuntimeError("Incomplete catalogue operation; restore verified offline backup")
     if FILE.exists():
         return validate(json.loads(FILE.read_text(encoding="utf-8")))
     return default_config()

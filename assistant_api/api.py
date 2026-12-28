@@ -191,6 +191,8 @@ app = FastAPI(
 app.include_router(admin_router)
 from admin.batch_api import router as batch_router
 app.include_router(batch_router)
+from admin.catalog_api import router as catalog_router
+app.include_router(catalog_router)
 from admin.ui import router as admin_ui_router
 app.include_router(admin_ui_router)
 install(app, accept_budget=True)
